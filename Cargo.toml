@@ -1,9 +1,9 @@
 [package]
 name = "wh"
-version = "0.4.0"
+version = "0.5.2"
 edition = "2024"
 rust-version = "1.89"
-description = "ROS Hub client for verified package downloads and local WROS deployments"
+description = "ROS Hub client for wasm-git HTTPS access, verified downloads and local WROS deployments"
 repository = "https://github.com/UlteSoft/wh"
 publish = false
 
@@ -30,3 +30,5 @@ argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "ze
 zeroize = "1.9"
 rustix = { version = "1.1", features = ["termios"] }
 clap_complete = "4.6"
+
+[workspace]

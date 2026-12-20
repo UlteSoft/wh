@@ -2,20 +2,28 @@
 
 ROS Hub 的 Rust 命令行客户端。通过浏览器或个人访问令牌登录，为 wasm-git 提供本站的 HTTPS 授权，按账号权限查询和管理资源。下载指定版本的 Wasm ROS 应用，检查主模块和预加载库，调用本地 WROS 工具链验证签名，在用户确认后运行一次，并向 Hub 发送带签名的执行回执。
 
-部署和同机浏览器配对面向 Linux。发布包包含 `wh` 和本文档。部署还需要本机已配置的 `wros-deployer`、`uwvm2-ros`、`wasm-cosign`、相应策略和 Hub 注册目标。
+部署和同机浏览器配对面向 Linux。发布包包含客户端、本文档和对应源码。部署还需要本机已配置的 `wros-deployer`、`uwvm2-ros`、`wasm-cosign`、相应策略和 Hub 注册目标。
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/UlteSoft/wh/releases) 下载 Linux x86-64 压缩包和同版 `SHA256SUMS`，在下载目录运行以下命令。
+从 [GitHub Releases](https://github.com/UlteSoft/wh/releases/tag/v0.5.2) 下载对应平台的压缩包和 `SHA256SUMS`，在下载目录核对摘要后安装。Linux 和 macOS 提供 x86_64、aarch64 两种架构，Windows 提供 x86_64。Linux x86_64 示例使用以下命令，ARM64 请将文件名中的 `x86_64` 改成 `aarch64`。
 
 ```sh
-sha256sum -c SHA256SUMS
-tar -xzf wh-v0.4.0-linux-x86_64.tar.gz
-./wh-v0.4.0-linux-x86_64/wh --version
-install -Dm755 wh-v0.4.0-linux-x86_64/wh "$HOME/.local/bin/wh"
+(
+  set -eu
+  archive=wh-v0.5.2-linux-x86_64.tar.gz
+  grep -F "  $archive" SHA256SUMS | sha256sum -c -
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  tar -xzf "$archive" -C "$work" wh
+  install -Dm755 "$work/wh" "$HOME/.local/bin/wh"
+  "$HOME/.local/bin/wh" --version
+)
 ```
 
-也可从仓库根目录构建。使用支持 Rust 2024 的工具链，开发环境为 Rust 1.98。
+将 `~/.local/bin` 加入 `PATH`。macOS 可用 `shasum -a 256 文件名` 核对，解压后将 `wh` 放到 `PATH` 中。Windows 可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 核对，解压 ZIP 后将 `wh.exe` 所在目录加入 `Path`。在各平台执行 `wh --version` 和 `wh auth login --help` 核对安装结果。
+
+也可使用 Hub 仓库页提供的下载和校验命令。要自行构建，请进入仓库根目录或压缩包内的 `source` 目录。开发环境使用 Rust 1.98。
 
 ```sh
 cargo test --locked
@@ -229,7 +237,8 @@ wh inspect release.tar
 
 2. 在 ROS Hub 的消费项目中，用公钥、目标 ID 和策略摘要注册并启用目标。保留私钥在本机。不用 `--web` 下载时需要该项目的短期服务账号令牌，操作范围为 `artifacts.package.manifest`、`artifacts.package.range`、`artifacts.package.handoff` 和 `artifacts.package.deployment`。将纯令牌放在 `tokenFile`，不要加 `Bearer` 前缀。
 3. 仅使用自己信任的工具和策略，按下方结构写入 `target.json`。替换所有示例路径、UUID、域名和摘要。摘要为 64 位小写十六进制，只有 `policyDigest` 带 `sha256:` 前缀。若使用内部 CA，将 `caFile` 设为该 CA 的 PEM 绝对路径。
-4. 配置、令牌、私钥的权限设为 `0600`，已有的状态目录设为 `0700`。工具文件不能允许组或其他人写入。保护配置及其父目录，配置指定了本机执行的程序。
+4. 签名部署前请将示例中的 UID 与 GID 换成目标专用的非零标识，指定已委派的 cgroup v2 目录，核对受信任的运行时签名证书和 ELF 验证器。按需列出允许的 WASI 操作。
+5. 配置、令牌、私钥的权限设为 `0600`，已有的状态目录设为 `0700`。工具文件不能允许组或其他人写入。保护配置及其父目录，配置指定了本机执行的程序。
 
 ```json
 {
@@ -249,7 +258,21 @@ wh inspect release.tar
   "vmSha256": "<vm.policy 的 SHA-256>",
   "deployer": { "path": "/opt/wros/bin/wros-deployer", "sha256": "<部署器摘要>" },
   "runtime": { "path": "/opt/wros/bin/uwvm2-ros", "sha256": "<运行时摘要>" },
-  "cosign": { "path": "/opt/wros/bin/wasm-cosign", "sha256": "<验签工具摘要>" }
+  "cosign": { "path": "/opt/wros/bin/wasm-cosign", "sha256": "<验签工具摘要>" },
+  "supervision": {
+    "uid": 24101,
+    "gid": 24101,
+    "cgroupParent": "/sys/fs/cgroup/target/guests",
+    "runtimeElfSigner": {
+      "path": "/opt/wros/policies/runtime.pem",
+      "sha256": "<signer-digest>"
+    },
+    "elfVerifier": {
+      "path": "/opt/wros/bin/uwvm2-ros",
+      "sha256": "<verifier-digest>"
+    },
+    "allowedWasiOperations": []
+  }
 }
 ```
 
@@ -264,8 +287,8 @@ wh deploy target.json ./run-1/handoff.json ./run-1/release.tar
 ```
 
 - `pull` 通过 HTTPS 请求指定公开版本，校验分段响应、完整包与清单，向 Hub 申请有时限的目标交接单。
-- `plan` 对照交接单检查目标、版本、模块顺序和摘要，按实际导入关系生成部署 XML，调用部署器验证签名。核对目标、模块和 `Deployment SHA256`。
-- `deploy` 再次验证，并要求在终端输入确认的 XML 摘要。自动化时可传 `--approve <已审核的部署摘要>`，勿直接把未经审核的输出传给它。省略本地 tar 路径会重新下载同一版本。
+- `plan` 核对交接单、版本、模块身份、权限声明和真实导入，验证各模块的 WSEA 签名及运行时 ELF 签名。核对目标、各项允许或拒绝决定和原生部署器给出的 `Deployment SHA256`。
+- `deploy` 再次验证，要求在终端输入审核过的完整部署审批摘要。自动化可传 `--approve <已审核的部署摘要>`。请勿自动批准未经审阅的输出。省略本地 tar 路径会重新下载同一版本。工具调用原生部署器时强制启用 `--require-signed`，仅在目标审批和 Hub 确认后执行。
 - 每张交接单只允许一次部署尝试。请保留 `stateDir`，其中按尝试 UUID 保存交接单、签名回执及部署器生成的 `audit.json`。成功时可检查 `PASS`、运行时摘要、VM 退出码及库数量。
 
 如果网络中断，使用 `wh sync target.json "$ATTEMPT_ID"` 按顺序重发已保存的签名回执。它不会启动 VM，也不会补造缺失的回执。若运行结果未知，先核查本地审计和目标状态。确需再次执行时，用新的输出目录重新 `pull` 并审核。
@@ -300,7 +323,8 @@ wh deploy target.json ./run-2/handoff.json --sources sources.json
 ## 当前范围
 
 - 面向公开的 Wasm ROS v1 发布包。支持一个主模块和最多七个预加载库，预加载库按依赖在前的顺序排列。每个模块上限 32 MiB，归档上限 257 MiB。
-- 使用单个无宿主权限的 VM，内存上限 256 MiB、进程数上限 8。需要具有签名身份的模块。拒绝未解析的导入、循环依赖、闲置的库、非函数导入和需要额外开发隔离的交接单。
+- 使用单个受监督的 VM，内存上限 512 MiB，进程数上限 16。每个模块须有独立的签名身份和权限声明，空请求使用 `interfaces: []`。旧交接单缺少声明时需重新发布并获取交接。拒绝未解析的导入、循环依赖、闲置的库、非函数导入和需要额外开发隔离的交接单。
+- 主模块支持无资源限定的 WASI Preview 1 函数 `sched_yield`、`args_get`、`args_sizes_get`、`environ_get`、`environ_sizes_get`、`random_get` 和 `proc_exit`。预加载库只可引用先加载的库，不能借用主模块的宿主权限。当前配置无法执行的接口或资源限额会阻止部署。
 - 该客户端负责消费已发布的包。应用的编译、签署、发布和 Native ROS 的命令行安装由相应工具完成。
 
 ## 在线签名
