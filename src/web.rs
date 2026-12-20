@@ -23,7 +23,7 @@ pub enum Auth {
     Login(Login),
     /// Verify a session or list local profiles.
     Status {
-        #[arg(long,conflicts_with_all=["require_web","hub","hostname","write","profile"])]
+        #[arg(long,conflicts_with_all=["require_web","write","profile"])]
         all: bool,
         #[arg(long)]
         require_web: bool,
@@ -33,15 +33,35 @@ pub enum Auth {
         #[arg(long, conflicts_with="hub", value_parser=hostname)]
         hostname: Option<String>,
         /// Verify a saved account without switching the active profile.
-        #[arg(long, conflicts_with_all=["write","require_web"])]
+        #[arg(long, short='u', visible_alias="user", conflicts_with_all=["write","require_web"])]
         profile: Option<String>,
         #[arg(long)]
         write: bool,
     },
     /// Switch to a saved account and Hub.
-    Switch { profile: String },
-    /// Replace the active credential for the same account.
+    Switch {
+        /// Profile name. Omit to switch to the only other profile on this Hub.
+        profile: Option<String>,
+        #[arg(
+            short = 'u',
+            long,
+            visible_alias = "profile",
+            conflicts_with = "profile",
+            value_name = "PROFILE"
+        )]
+        user: Option<String>,
+        #[arg(long, value_parser=hostname)]
+        hostname: Option<String>,
+    },
+    /// Renew a saved credential for the same account.
     Refresh {
+        /// Renew this saved profile without changing the active one.
+        #[arg(long, short = 'u', visible_alias = "user")]
+        profile: Option<String>,
+        #[arg(long, value_parser=hostname)]
+        hostname: Option<String>,
+        #[arg(short = 'c', long, conflicts_with = "with_token")]
+        clipboard: bool,
         #[arg(long)]
         with_token: bool,
     },
@@ -55,8 +75,10 @@ pub enum Auth {
     Logout {
         #[arg(long, conflicts_with = "profile")]
         web: bool,
-        #[arg(long)]
+        #[arg(long, short = 'u', visible_alias = "user")]
         profile: Option<String>,
+        #[arg(long, value_parser=hostname)]
+        hostname: Option<String>,
     },
     /// Request an interactive, scope-specific verification on the website.
     Reauth {
@@ -142,14 +164,35 @@ pub fn auth(cmd: Auth) -> Result<()> {
     use crate::accounts;
     let req = match cmd {
         Auth::Login(args) => return agent::credentials::login(args),
-        Auth::Switch { profile } => {
+        Auth::Switch {
+            profile,
+            user,
+            hostname,
+        } => {
             agent::credentials::idle()?;
-            return accounts::switch(profile);
+            return accounts::switch(profile.or(user).as_deref(), hostname.as_deref());
         }
-        Auth::Refresh { with_token } => return agent::credentials::refresh(with_token),
+        Auth::Refresh {
+            profile,
+            hostname,
+            with_token,
+            clipboard,
+        } => {
+            return agent::credentials::refresh(
+                profile.as_deref(),
+                hostname.as_deref(),
+                with_token,
+                clipboard,
+            );
+        }
         #[cfg(target_os = "linux")]
         Auth::SetupGit { write } => return agent::setup_git(write),
-        Auth::Status { all: true, .. } => return accounts::list(),
+        Auth::Status {
+            all: true,
+            hub,
+            hostname,
+            ..
+        } => return accounts::list(hub.or(hostname).as_deref()),
         Auth::Status {
             require_web,
             hub,
@@ -186,21 +229,31 @@ pub fn auth(cmd: Auth) -> Result<()> {
             return output(value, None);
         }
         Auth::Logout {
-            web: false,
+            web,
             profile,
+            hostname,
         } => {
-            if let Some(name) = profile {
+            if !web
+                && (profile.is_some()
+                    || (!agent::running()?
+                        && (hostname.is_some() || accounts::active()?.is_some())))
+            {
                 agent::credentials::idle()?;
-                return accounts::remove(&name);
+                return accounts::remove(profile.as_deref(), hostname.as_deref());
             }
-            if !agent::running()? && std::env::var_os("WH_TOKEN").is_none() {
-                if let Some((name, _)) = accounts::active()? {
-                    return accounts::remove(&name);
-                }
+            if let Some(expected) = hostname {
+                let status = exchange(json!({"kind":"status"}))?;
+                ensure!(
+                    status["hub"] == expected || status["body"]["hub"] == expected,
+                    "connected to a different Hub"
+                );
             }
-            json!({"kind":"logout"})
+            if web {
+                json!({"kind":"signout","write":true})
+            } else {
+                json!({"kind":"logout"})
+            }
         }
-        Auth::Logout { web: true, .. } => json!({"kind":"signout","write":true}),
         Auth::Reauth { scope, id } => json!({"kind":"reauth","scope":scope.body(id)?}),
     };
     output(exchange(req)?, None)

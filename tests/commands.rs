@@ -171,3 +171,83 @@ fn inspect_and_clear_default_repo_and_require_delete_confirmation() {
         Some(2)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn profile_selection_is_scoped_and_ambiguous_requests_do_not_change_state() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = tempfile::tempdir().unwrap();
+    let dir = h.path().join("config");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let saved = dir.join("profiles.json");
+    let mut accounts = serde_json::json!({});
+    for (n, name) in ["work", "test", "extra", "remote"].into_iter().enumerate() {
+        let host = if name == "remote" {
+            "other.example"
+        } else {
+            "hub.example"
+        };
+        let id = format!("eeeeeeee-abcd-4fed-8080-{n:012}");
+        fs::write(dir.join(&id), b"unused").unwrap();
+        accounts[name] = serde_json::json!({"hub":format!("https://{host}"), "id":id, "principal":id,
+            "store":"file","expires_at":"2099-01-01T00:00:00Z"});
+    }
+    let data = serde_json::json!({"active":"work","accounts":accounts}).to_string();
+    fs::write(&saved, &data).unwrap();
+    for args in [
+        &["auth", "switch"][..],
+        &[
+            "auth",
+            "switch",
+            "--user",
+            "work",
+            "--hostname",
+            "other.example",
+        ],
+        &[
+            "auth",
+            "logout",
+            "-u",
+            "remote",
+            "--hostname",
+            "hub.example",
+        ],
+        &[
+            "auth",
+            "refresh",
+            "-u",
+            "work",
+            "--hostname",
+            "other.example",
+            "--with-token",
+        ],
+    ] {
+        let result = invoke(&h, args);
+        assert!(!result.status.success());
+        assert_eq!(fs::read_to_string(&saved).unwrap(), data);
+    }
+    let result = invoke(
+        &h,
+        &["auth", "status", "--all", "--hostname", "other.example"],
+    );
+    let output: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(output["active"].is_null());
+    assert_eq!(output["accounts"].as_object().unwrap().len(), 1);
+    assert!(output["accounts"]["remote"].get("id").is_none());
+    for args in [
+        &["auth", "logout", "--user", "extra"][..],
+        &["auth", "switch", "--hostname", "hub.example"],
+    ] {
+        let result = invoke(&h, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let cfg: serde_json::Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(cfg["active"], "test");
+    assert_eq!(cfg["accounts"]["remote"], accounts["remote"]);
+    assert!(cfg["accounts"].get("extra").is_none());
+}

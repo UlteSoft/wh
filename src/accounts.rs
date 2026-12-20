@@ -229,7 +229,9 @@ pub fn save(
                 id,
             },
         );
-        cfg.active = Some(name.into());
+        if !refresh {
+            cfg.active = Some(name.into());
+        }
         Ok(())
     })?;
     if let Some(p) = old {
@@ -294,26 +296,76 @@ impl Profile {
         }
     }
 }
-pub fn list() -> Result<()> {
-    let c = load()?;
+pub fn list(hub: Option<&str>) -> Result<()> {
+    let mut c = load()?;
+    if let Some(hub) = hub {
+        c.accounts.retain(|_, p| p.hub == hub);
+        c.active = c.active.filter(|name| c.accounts.contains_key(name));
+    }
+    // Credential store identifiers are internal to this computer.
+    let accounts: BTreeMap<_,_> = c.accounts.into_iter().map(|(name,p)| {
+        (name, serde_json::json!({"hub":p.hub,"principal":p.principal,"expires_at":p.expires_at,"store":p.store}))
+    }).collect();
     println!(
         "{}",
-        crate::cli::format(&serde_json::json!({"active":c.active,"accounts":c.accounts}))?
+        crate::cli::format(&serde_json::json!({"active":c.active,"accounts":accounts}))?
     );
     Ok(())
 }
-pub fn switch(name: String) -> Result<()> {
+impl Settings {
+    fn select(&self, name: Option<&str>, hub: Option<&str>, switch: bool) -> Result<String> {
+        let matches = |p: &Profile| hub.is_none_or(|h| p.hub == h);
+        if let Some(name) = name {
+            let p = self.accounts.get(name).context("unknown profile")?;
+            ensure!(matches(p), "profile belongs to a different Hub");
+            return Ok(name.to_owned());
+        }
+        let active = self
+            .active
+            .as_ref()
+            .and_then(|n| self.accounts.get_key_value(n));
+        if !switch {
+            if let Some((n, _)) = active.filter(|(_, p)| matches(p)) {
+                return Ok(n.clone());
+            }
+            ensure!(hub.is_some(), "no active saved profile");
+        }
+        // An implicit switch stays on the active Hub. Do not guess between
+        // several alternative profiles or choose another site's credential.
+        let scope = hub.or_else(|| active.map(|(_, p)| p.hub.as_str()));
+        let choices: Vec<_> = self
+            .accounts
+            .iter()
+            .filter(|(n, p)| Some(*n) != self.active.as_ref() && scope.is_none_or(|h| h == p.hub))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        match choices.as_slice() {
+            [only] => Ok((*only).to_owned()),
+            [] => bail!("no matching alternative profile; check wh auth status --all"),
+            _ => bail!("choose --user from: {}", choices.join(", ")),
+        }
+    }
+}
+pub fn selected(name: Option<&str>, hub: Option<&str>) -> Result<(String, Profile)> {
+    let mut cfg = load()?;
+    let name = cfg.select(name, hub, false)?;
+    let p = cfg.accounts.remove(&name).context("profile not found")?;
+    uuid(&p.id)?;
+    Ok((name, p))
+}
+pub fn switch(name: Option<&str>, hub: Option<&str>) -> Result<()> {
     update(|cfg, _| {
-        ensure!(cfg.accounts.contains_key(&name), "unknown profile");
-        cfg.active = Some(name);
+        cfg.active = Some(cfg.select(name, hub, true)?);
         Ok(())
     })
 }
-pub fn remove(name: &str) -> Result<()> {
+pub fn remove(name: Option<&str>, hub: Option<&str>) -> Result<()> {
     update(|cfg, dir| {
-        let p = cfg.accounts.remove(name).context("unknown profile")?;
+        let name = cfg.select(name, hub, false)?;
+        let p = cfg.accounts.remove(&name).context("unknown profile")?;
+        uuid(&p.id)?;
         erase(dir, &p)?;
-        if cfg.active.as_deref() == Some(name) {
+        if cfg.active.as_ref() == Some(&name) {
             cfg.active = None;
         }
         Ok(())

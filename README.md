@@ -60,6 +60,10 @@ Linux 的 `--web` 连接同机浏览器，`--no-open` 只打印同机配对地�
 
 macOS 13 及以上与 Windows x86_64 支持令牌、设备授权和 API 命令。`--web` 在这些系统上打开设备授权页，默认保存在钥匙串或由 Windows 当前用户保护的凭据文件中。浏览器逐次确认、本机签署、部署和 wasm-git HTTPS 代理仅在 Linux 上提供。
 
+`wh auth status --all --hostname hub.example.org` 只列出指定站点的已保存账号。`wh auth switch --hostname hub.example.org` 在该站点仅有一个其他账号时切换，有多个可选账号时用 `--user work` 指明本地名称。省略站点时，自动切换限于当前站点。`--profile` 与 `--user`（`-u`）均使用本地账号名称。
+
+用 `wh auth refresh --profile work --with-token < /secure/path/new.token` 更新指定账号，其他账号的活动状态保持不变。用 `wh auth logout --hostname hub.example.org --user work` 删除匹配的本地凭据。在网页「个人访问凭据」中撤销令牌才会使它在其他设备上失效。
+
 ## 常用命令
 
 ~~~sh

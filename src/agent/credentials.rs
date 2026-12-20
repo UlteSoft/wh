@@ -149,13 +149,18 @@ pub fn idle() -> Result<()> {
     );
     Ok(())
 }
-pub fn refresh(with_token: bool) -> Result<()> {
+pub fn refresh(
+    profile: Option<&str>,
+    hub: Option<&str>,
+    with_token: bool,
+    clipboard: bool,
+) -> Result<()> {
     idle()?;
-    let (name, p) = accounts::active()?.context("no active saved profile")?;
+    let (name, p) = accounts::selected(profile, hub)?;
     let secret = if with_token {
         token::read_token(&p.hub)?
     } else {
-        device(&p.hub, false, false)?
+        device(&p.hub, false, clipboard)?
     };
     persist(&p.hub, secret, name, p.store(), true)
 }
