@@ -1,3 +1,4 @@
+use crate::assistant::native::Native;
 use crate::permissions::Decisions;
 use crate::{bundle::Bundle, journal::Journal, network::Hub, schema::*, target::Target};
 use anyhow::{Context, Result, ensure};
@@ -28,23 +29,24 @@ fn command(t: &Target, dir: &Path, mode: &str) -> Command {
     c
 }
 
-fn signed_command(t: &Target, dir: &Path) -> Result<Command> {
+fn signed_command(t: &Target, dir: &Path, native:Option<&Native>) -> Result<Command> {
     let cfg=t.supervision()?;
     let mut c=command(t,dir,"deploy");
     c.arg("--require-signed")
       .arg("--runtime-elf-signer").arg(&cfg.runtime_elf_signer.path)
       .arg("--elf-verifier").arg(&cfg.elf_verifier.path)
       .arg("--cgroup-parent").arg(&cfg.cgroup_parent);
+    if let Some(n)=native { n.configure(&mut c)?; }
     Ok(c)
 }
-fn preview(t:&Target,dir:&Path)->Result<String> {
+fn preview(t:&Target,dir:&Path,native:Option<&Native>)->Result<String> {
     let cfg=t.supervision()?;
     // The deployer's fingerprint-only mode does not verify native signatures.
     let elf=Command::new(&cfg.elf_verifier.path).env_clear().current_dir(dir).stdin(Stdio::null())
        .arg("--verify-elf-driver").arg("executable").arg(&t.runtime.path)
        .arg(&cfg.runtime_elf_signer.path).status()?;
     ensure!(elf.success(),"runtime ELF verification failed");
-    let output=signed_command(t,dir)?.arg("--print-approval").stderr(Stdio::inherit()).output()?;
+    let output=signed_command(t,dir,native)?.arg("--print-approval").stderr(Stdio::inherit()).output()?;
     ensure!(output.status.success(),"native deployment approval unavailable");
     let report=String::from_utf8(output.stdout)?;
     let mut approvals=report.lines().filter_map(|line|line.strip_prefix("APPROVAL wh="));
@@ -65,6 +67,10 @@ struct Audit {
     runtime_elf_verified:bool,
     anti_ros1_ros2_bypass:bool,
     cgroup: AuditCgroup,
+    #[serde(default)]
+    observations_verified:usize,
+    #[serde(default)]
+    driver_elfs_verified:usize,
     drivers:Vec<serde_json::Value>,
     deployment_id: String,
     manifest_sha256: String,
@@ -85,13 +91,14 @@ struct Vm {
     exit_code: i32,
     seccomp_enforced: bool,
 }
-fn audit(path: &Path, manifest: &str, approved:&str, b: &Bundle, runtime: &str, decisions:&Decisions) -> Result<()> {
+fn audit(path: &Path, manifest: &str, approved:&str, b: &Bundle, runtime: &str, decisions:&Decisions,native:Option<&Native>) -> Result<()> {
     let a: Audit = serde_json::from_slice(&read(path, 1024 * 1024)?)?;
     ensure!(
         a.schema=="wros-deploy/2" && a.status == "PASS" && a.stage=="complete"
             && a.approval_sha256==approved && a.supervised && a.require_signed
             && a.runtime_elf_verified && a.anti_ros1_ros2_bypass
-            && a.cgroup.memory_max>0 && a.cgroup.memory_swap_max==0 && a.drivers.is_empty()
+            && a.cgroup.memory_max>0 && a.cgroup.memory_swap_max==0 && a.observations_verified==a.drivers.len() && a.driver_elfs_verified==a.drivers.len()
+            && native.map_or_else(||a.drivers.is_empty(), |n|n.matches(&a.drivers))
             && a.deployment_id == "wh"
             && a.manifest_sha256 == manifest
             && a.runtime_sha256 == runtime
@@ -133,14 +140,16 @@ pub fn run(
         "handoff digest mismatch"
     );
     let cfg=t.supervision()?;
-    let decisions=Decisions::review(b,h,&cfg.allowed_wasi_operations)?;
     let facts = assistant.inspect(target_path, t, true)?;
+    let native=facts.as_ref().and_then(|s|s.native.as_ref());
+    let decisions=Decisions::review_native(b,h,&cfg.allowed_wasi_operations,native.map(|n|n.release.as_str()))?;
     let mut xml = b.xml_with_quota(Some((cfg.uid, cfg.gid)), facts.as_ref().map(|s| s.quota))?;
+    let provider=native.map(|n| n.bind(&mut xml)).transpose()?;
     if let Some(snapshot) = &facts {
         snapshot.bind_xml(&mut xml);
     }
     let rights = decisions.xml();
-    let (xml, lock) = b.locked(&xml, &rights);
+    let (xml, lock) = b.locked_with_driver(&xml, &rights,provider.as_deref().zip(native.map(Native::contract)));
     let manifest=hash(xml.as_bytes());
     t.check()?;
     // Native approval includes the paths. Use an exclusive, deterministic
@@ -156,7 +165,13 @@ pub fn run(
     std::fs::write(dir.join("bundle/deployment.lock"), lock)?;
     std::fs::create_dir(dir.join("scratch"))?;
     std::fs::set_permissions(dir.join("scratch"),std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    let status = command(t, dir, "verify")
+    let mut verify=command(t,dir,"verify");
+    if let (Some(n),Some(data))=(native,provider.as_ref()) {
+        n.stage(t,dir,data)?;
+        verify.arg("--elf-verifier").arg(&cfg.elf_verifier.path);
+    }
+    drop(provider);
+    let status = verify
         .status()
         .context("start wros-deployer verify")?;
     ensure!(
@@ -166,7 +181,7 @@ pub fn run(
     println!("Target {}  attempt {}", t.target_id, h.trace.attempt_id);
     b.describe();
     println!("{xml}\n{}",decisions.xml());
-    let pin=preview(t,dir)?;
+    let pin=preview(t,dir,native)?;
     println!("Deployment SHA256 {pin}");
     if let Some(expected)=approval {
         ensure!(expected==pin,"approval does not match native execution inputs");
@@ -202,7 +217,9 @@ pub fn run(
     let receipt = log.audit();
     let result = (|| -> Result<()> {
         h.check(OffsetDateTime::now_utc())?;
-        let status = signed_command(t, dir)?
+        let _peer=native.map(|n|n.start(t)).transpose()?;
+        h.check(OffsetDateTime::now_utc())?;
+        let status = signed_command(t, dir,native)?
             .arg("--confirm-manifest")
             .arg(format!("wh={pin}"))
             .arg("--audit-output")
@@ -214,7 +231,7 @@ pub fn run(
             "deployment failed; inspect {}",
             receipt.display()
         );
-        audit(&receipt, &manifest, &pin, b, &t.runtime.sha256,&decisions)
+        audit(&receipt, &manifest, &pin, b, &t.runtime.sha256,&decisions,native)
     })();
     if let Err(e) = result {
         if let Err(post) = log.record("failed_needs_recovery", None) {

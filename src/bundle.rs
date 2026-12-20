@@ -119,7 +119,7 @@ impl Bundle {
     pub fn xml_with_quota(&self, identity: Option<(u32, u32)>, quota: Option<u64>) -> Result<String> {
         let quota = quota.map(|value| format!(r#"cpu-micros="{value}" "#)).unwrap_or_default();
         let files = &self.manifest.files;
-        ensure!(files.iter().all(|m|m.name!=crate::permissions::WASI), "reserved host namespace");
+        ensure!(files.iter().all(|m|!crate::permissions::host(&m.name)), "reserved host namespace");
         let mut signed=BTreeSet::new();
         ensure!(files.iter().all(|f|f.signed_module_id.as_ref().is_some_and(|id|signed.insert(id))), "unique signed module IDs required");
         let mut visited = BTreeSet::new();
@@ -129,7 +129,7 @@ impl Bundle {
                 continue;
             }
             for name in &self.imports[index] {
-                if name==crate::permissions::WASI {
+                if crate::permissions::host(name) {
                     ensure!(index==0,"preload cannot use main VM authority");
                     continue
                 }
@@ -167,7 +167,7 @@ impl Bundle {
                 xml += &format!(r#"<library {attr} namespace="{}">"#, m.name);
             }
             for dep in &self.imports[i] {
-                if dep==crate::permissions::WASI { continue }
+                if crate::permissions::host(dep) { continue }
                 xml += &format!(r#"<requires module="{dep}"/>"#);
             }
             if i > 0 {
@@ -180,7 +180,11 @@ impl Bundle {
     // Bind every staged input before asking the deployer for its approval digest.
     // Generation 1 is the initial local policy floor. Never infer a newer security
     // generation from an untrusted Hub version, timestamp or probe result.
+    #[cfg(test)]
     pub fn locked(&self, xml: &str, rights: &str) -> (String, String) {
+        self.locked_with_driver(xml,rights,None)
+    }
+    pub fn locked_with_driver(&self, xml:&str, rights:&str, provider:Option<(&[u8], &[u8])>) -> (String,String) {
         let mut lock = String::from(r#"<lock version="1">"#);
         let mut add = |name: &str, bytes: &[u8]| {
             lock += &format!(
@@ -192,6 +196,7 @@ impl Bundle {
             add(&format!("{i}.wasm"), bytes);
         }
         add("rights.xml", rights.as_bytes());
+        if let Some((bytes,contract))=provider { add("provider",bytes); add("contract.json",contract); }
         lock += "</lock>";
         let binding = format!(
             r#"><lockfile file="deployment.lock" size="{}" sha256="{}" security-generation="1"/>"#,
@@ -272,6 +277,45 @@ mod tests {
         assert!(Decisions::review(&b,&h,&[]).is_err());
     }
 
+
+    #[test]
+    fn driver_requires_exact_release_and_imports_and_locks_every_input() {
+        use crate::permissions::Decisions;
+        use serde_json::json;
+        let (mut b,mut h)=declared_chain();
+        let mut data=b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0".to_vec();
+        let mut calls=vec!["capability.open","driver.connect","driver.submit","driver.result","driver.disconnect"];
+        let mut section=vec![calls.len() as u8];
+        for op in &calls {
+            for text in ["uwvm_ros_v2",*op] {
+                section.push(text.len() as u8);
+                section.extend_from_slice(text.as_bytes());
+            }
+            section.extend_from_slice(&[0,0]);
+        }
+        data.extend_from_slice(&[2,section.len() as u8 | 0x80,1]);
+        data.extend_from_slice(&section);
+        b.images[0]=data;
+        b.imports[0].remove(crate::permissions::WASI);
+        b.imports[0].insert("uwvm_ros_v2".into());
+        calls.push("read/tesla-optimus-site:1.0.0");
+        let ops:Vec<_>=calls.iter().map(|op|json!({"operation":op,"resources":[]})).collect();
+        h.permission_requests.as_mut().unwrap()[0]=serde_json::from_value(json!({
+            "schema":"wros.module-permissions.v1","module":"main","interfaces":[
+                {"interface":"robot_state","availability":"callable","operations":ops}
+            ]
+        })).unwrap();
+        assert!(Decisions::review(&b,&h,&[]).is_err());
+        assert!(Decisions::review_native(&b,&h,&[],Some("agility-digit-site@1.0.0")).is_err());
+        let allowed=Decisions::review_native(&b,&h,&[],Some("tesla-optimus-site@1.0.0")).unwrap();
+        assert_eq!(allowed.len(),6);
+        assert!(allowed.xml().contains("tesla-optimus-site@1.0.0:read:/state"));
+        let xml=b.plan().unwrap();
+        assert!(!xml.contains("uwvm_ros_v2"));
+        let lock=|provider:&[u8],contract:&[u8]|b.locked_with_driver(&xml,&allowed.xml(),Some((provider,contract))).0;
+        assert_ne!(lock(b"a",b"b"),lock(b"a",b"c"));
+        assert_ne!(lock(b"a",b"b"),lock(b"d",b"b"));
+    }
 
     #[test]
     fn lock_binds_libraries_and_recommendations() {

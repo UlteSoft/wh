@@ -24,6 +24,9 @@ pub struct Options {
     /// Require one matching registered Hub profile.
     #[arg(long, requires = "assist")]
     assist_profile: Option<String>,
+    /// Require exactly this operator-pinned robot_state release.
+    #[arg(long, requires = "assist")]
+    assist_native: Option<String>,
     /// Also require ros2_control inventory from the pinned ROS CLI.
     #[arg(long, requires = "assist")]
     assist_controllers: bool,
@@ -144,6 +147,7 @@ fn json(cmd: &mut Command) -> Result<Value> {
 #[derive(PartialEq, Debug)]
 pub struct Snapshot {
     pub quota: u64,
+    pub native: Option<super::native::Native>,
     fingerprint: String,
 }
 
@@ -307,7 +311,7 @@ impl Options {
         inventory
             .capacity
             .restrict(&t.supervision()?.cgroup_parent)?;
-        let quota = inventory.capacity.quota()?;
+        let mut quota = inventory.capacity.quota()?;
         if self.assist_controllers {
             require_interfaces(inventory.control.as_ref())?;
         }
@@ -344,6 +348,43 @@ impl Options {
                 sample(ros.as_ref().context("pin a ROS CLI")?, name, kind)?;
             }
         }
+        let native = if let Some(release) = self.assist_native.as_deref() {
+            ensure!(
+                selected["target"]["native"]["release"] == release,
+                "no approved local native profile for this release"
+            );
+            ensure!(
+                inventory.capacity.memory_bytes >= 896 * 1024 * 1024
+                    && inventory.capacity.pids >= 80
+                    && quota >= 2000,
+                "insufficient combined VM and native driver budget"
+            );
+            let driver_quota = (quota / 4).max(1000);
+            quota -= driver_quota;
+            let report = json(
+                invoke()?
+                    .args(["native", "--config"])
+                    .arg(config)
+                    .arg("--profile")
+                    .arg(field(&selected, "id")?),
+            )?;
+            ensure!(
+                settings == serde_json::from_slice::<Value>(&read(config, 1_048_576)?)?,
+                "site settings changed"
+            );
+            let n =
+                super::native::Native::parse(t, config, &selected, report, release, driver_quota)?;
+            if show {
+                n.describe();
+            }
+            Some(n)
+        } else {
+            ensure!(
+                selected["target"]["native"].is_null(),
+                "native profile requires --assist-native RELEASE"
+            );
+            None
+        };
         if show {
             println!(
                 "Assistant {}: {} physical cores, CPU {} us/100ms, cgroup {} MiB, {} devices, clock {}",
@@ -408,10 +449,12 @@ impl Options {
             selected,
             bound,
             inventory.clock,
-            inventory.control
+            inventory.control,
+            native.as_ref().map(|n| n.binding())
         ]);
         Ok(Some(Snapshot {
             quota,
+            native,
             fingerprint: hash(&serde_json::to_vec(&evidence)?),
         }))
     }

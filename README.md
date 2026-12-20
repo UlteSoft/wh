@@ -6,14 +6,14 @@ ROS Hub 的 Rust 命令行客户端。通过浏览器或个人访问令牌登录
 
 ## 安装
 
-Hub 配套版请按页面提供的命令校验并安装。下列 GitHub 下载示例适用于已有的 0.5.2 版本。
+Hub 配套版请按页面提供的命令校验并安装。下列 GitHub 下载示例适用于 0.6.0 版本。
 
-从 [GitHub Releases](https://github.com/UlteSoft/wh/releases/tag/v0.5.2) 下载对应平台的压缩包和 `SHA256SUMS`，在下载目录核对摘要后安装。Linux 和 macOS 提供 x86_64、aarch64 两种架构，Windows 提供 x86_64。Linux x86_64 示例使用以下命令，ARM64 请将文件名中的 `x86_64` 改成 `aarch64`。
+从 [GitHub Releases](https://github.com/UlteSoft/wh/releases/tag/v0.6.0) 下载对应平台的压缩包和 `SHA256SUMS`，在下载目录核对摘要后安装。Linux 和 macOS 提供 x86_64、aarch64 两种架构，Windows 提供 x86_64。Linux x86_64 示例使用以下命令，ARM64 请将文件名中的 `x86_64` 改成 `aarch64`。
 
 ```sh
 (
   set -eu
-  archive=wh-v0.5.2-linux-x86_64.tar.gz
+  archive=wh-0.6.0-linux-x86_64.tgz
   grep -F "  $archive" SHA256SUMS | sha256sum -c -
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
@@ -23,7 +23,7 @@ Hub 配套版请按页面提供的命令校验并安装。下列 GitHub 下载�
 )
 ```
 
-将 `~/.local/bin` 加入 `PATH`。macOS 可用 `shasum -a 256 文件名` 核对，解压后将 `wh` 放到 `PATH` 中。Windows 可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 核对，解压 ZIP 后将 `wh.exe` 所在目录加入 `Path`。在各平台执行 `wh --version` 和 `wh auth login --help` 核对安装结果。
+将 `~/.local/bin` 加入 `PATH`。macOS 可用 `shasum -a 256 文件名` 核对，解压后将 `wh` 放到 `PATH` 中。Windows 可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 核对，用 `tar.exe -xzf` 解压后将 `wh.exe` 所在目录加入 `Path`。在各平台执行 `wh --version` 和 `wh auth login --help` 核对安装结果。
 
 也可使用 Hub 仓库页提供的下载和校验命令。要自行构建，请进入仓库根目录或压缩包内的 `source` 目录。开发环境使用 Rust 1.98。
 
@@ -35,7 +35,7 @@ cargo build --release --locked
 
 ## Hub 自动安装部署助手
 
-Linux 客户端 0.5.3 支持 Hub 的 `--assist` 交接选项。使用 [部署助手 v0.6.0](https://github.com/UlteSoft/wasmros-deploy-assistant/releases/tag/v0.6.0) 的独立可执行文件，目标机需提供 glibc、允许执行的私有临时目录和 cgroup v2。主机配置、受信任的签名工具、监督运行时、密钥和授权策略由目标管理员提供。
+Linux 客户端 0.6.0 支持 Hub 的 `--assist` 交接选项。使用 [部署助手 v0.7.0](https://github.com/UlteSoft/wasmros-deploy-assistant/releases/tag/v0.7.0) 的独立可执行文件，目标机需提供 glibc、允许执行的私有临时目录和 cgroup v2。主机配置、受信任的签名工具、监督运行时、密钥和授权策略由目标管理员提供。
 
 ```sh
 wh assistant --from https://hub.example.org inspect
@@ -43,12 +43,23 @@ wh plan /etc/wh/target.json run/handoff.json run/release.tar --assist
 wh deploy /etc/wh/target.json run/handoff.json run/release.tar --assist --assist-profile front
 ```
 
-- 首次使用按本机系统与架构从 HTTPS Hub 下载 `/assets/wros-assist-0.6.0-平台.bin`。下载不带登录凭据，不跟随重定向。核验内置的长度和 SHA-256 后写入私有 assistants 缓存，每次启动前复核。失败时停止本次部署。目标交接使用目标文件的 Hub 与 CA。独立命令可用 `--from` 或已配置的 Hub。
+- 首次使用按本机系统与架构从 HTTPS Hub 下载 `/assets/wros-assist-0.7.0-平台.bin`。下载不带登录凭据，不跟随重定向。核验内置的长度和 SHA-256 后写入私有 assistants 缓存，每次启动前复核。失败时停止本次部署。目标交接使用目标文件的 Hub 与 CA。独立命令可用 `--from` 或已配置的 Hub。
 - `wh assistant` 始终使用受管程序。未设置旧别名时也可以用 `wh assist`。已有手动安装的别名继续有效，不参与 `--assist` 的核验。
 - 默认使用 `/etc/wros-assist/profiles.json`，可用 `--assist-config` 指定受保护的配置绝对路径。按助手格式将目标类型设为 `hub`，固定当前 wh 与目标文件的绝对路径和摘要。升级后须重新核对。缺少默认文件时只做设备盘点和 CPU 预算。指定配置、配置名或 `--assist-controllers` 时必须匹配，不能降级。
 - 仿真需要推进中的时钟和输入话题。实机按驱动及型号或 USB 身份匹配。多个候选用 `--assist-profile` 选择。指定 `--assist-controllers` 时还要有可用的 ros2_control。输入话题采样需要目标机上的 `/usr/bin/timeout`。XML 用摘要绑定配置、匹配设备、仿真时钟状态和控制器清单，保留原始观测在本机。确认后复查绑定与 CPU 预算。变化时重新审阅。
 - 探测信息只保留在目标端。wh 用实际导入与审核过的权限生成 XML，向 wros-deployer 申请验签和本地审批。Hub 交接不加载未登记厂商驱动。独立原生驱动清单请使用助手的本地生成和审批流程。
 - 预览与执行均把主模块、所有预加载模块和权限建议的长度与 SHA-256 绑定到 `deployment.lock`，由 XML 固定锁文件摘要。初始安全代为 1，目标已有更高安全代时须由管理员提供适配其策略的发布方案，不能清除防回退记录。
+
+### 原生关节观测
+
+在 Linux 目标机为助手配置已审核的 `target.native`。固定驱动、ELF 签署证书、硬件编号、驱动目录、独立 UID、版本和风险上限 6。驱动与站点端点由本站管理员提供。发布包无法修改这些值。ROS 的 8 种 site 配置还要固定 ROS CLI、发布节点、关节话题与 SDK 端点。部署前助手复核关节名、顺序、坐标系和发布者 GID。
+
+```sh
+wh plan /etc/wh/target.json run/handoff.json run/release.tar --assist --assist-profile lab --assist-native tesla-optimus-site@1.0.0
+wh deploy /etc/wh/target.json run/handoff.json run/release.tar --assist --assist-profile lab --assist-native tesla-optimus-site@1.0.0
+```
+
+主模块的 WSEA 签名和对应的操作员、VM 策略需要 ROS 能力位（单独使用时为 `--capabilities 32`）。发布声明需匹配实际 IPC、时钟与编解码导入，并声明同一版只读状态请求。驱动与契约均写入离线锁。wh 拆分可用 CPU 配额，复核签名和用户审批摘要，再交 wros-deployer 执行。只有部署器证明已交付一帧且全部检查通过，才记录完成。成功只证明本次观测，不承诺持续连接或运动控制。其他厂商控制路由继续使用部署器交互审核。
 
 ## 纯命令行登录
 

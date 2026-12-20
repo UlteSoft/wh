@@ -1,6 +1,6 @@
 [package]
 name = "wh"
-version = "0.5.3"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.89"
 description = "ROS Hub client for wasm-git HTTPS access, verified downloads and local WROS deployments"

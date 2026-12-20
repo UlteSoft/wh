@@ -13,8 +13,10 @@ use std::{
 
 #[cfg(target_os = "linux")]
 pub mod admission;
+#[cfg(target_os = "linux")]
+pub mod native;
 
-const VERSION: &str = "0.6.0";
+const VERSION: &str = "0.7.0";
 const LIMIT: usize = 64 << 20;
 
 struct Release {
@@ -24,32 +26,32 @@ struct Release {
 }
 
 fn release(os: &str, arch: &str) -> Result<Release> {
-    // UlteSoft/wasmros-deploy-assistant v0.6.0, manifest.json executable digests.
+    // UlteSoft/wasmros-deploy-assistant v0.7.0, manifest.json executable digests.
     let (platform, bytes, sha) = match (os, arch) {
         ("linux", "x86_64") => (
             "linux-x86_64",
-            28586110,
-            "6cb517b4b69a76f3f108ec875732c680368cda25d04fcd63fbbbce8b88c083d9",
+            28672126,
+            "c4d7fa63145b11b319d2b0ed3900a89370ee7f8b08e602c9804eb5811266bf9a",
         ),
         ("linux", "aarch64") => (
             "linux-aarch64",
-            24510590,
-            "cc177bbd9c1e47f27f17d5349a1f6cd08d78fab70a715ad223645a59a9b79ae9",
+            24576126,
+            "5bba2e74490e39c2111c8a76933f6aef715f164fb9384ccdaa7869164c4664a7",
         ),
         ("macos", "x86_64") => (
             "macos-x86_64",
-            21595152,
-            "511a2ae1013be8bdc4ae0869f309d9a4fc340133ed9e61eaab7aead9d018a67e",
+            21681168,
+            "7c97bc830686423fbf15d3714c5fbe379f83434062a341f91ac39023292536db",
         ),
         ("macos", "aarch64") => (
             "macos-aarch64",
-            22061090,
-            "d7a19bb26712ac2d11f90d45c5a1e71576c40da78d398b2f0426fdf2829b37f7",
+            22143650,
+            "34dcc58f44bb58d7b8a510808a34bca375ee0ec240f18288247b486304c301b4",
         ),
         ("windows", "x86_64") => (
             "windows-x86_64",
-            19089408,
-            "0d170fba7aae6d25a15d3d98539475531d2f9238b17a90e118cb104121fcb3ea",
+            19175424,
+            "e3298c4bfb85a4f92b97e68071745dae5650ab6561b7412ea991fea925d75ac3",
         ),
         _ => bail!("No reviewed deployment assistant for {os}/{arch}"),
     };
