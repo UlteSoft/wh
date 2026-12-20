@@ -1,6 +1,8 @@
 //! Headless login. A personal token is bound to one HTTPS origin and is never
 //! sent over the local request socket or written to the runtime directory.
-use super::{Bound, IDLE, SESSION, recv, safe_origin, send};
+use super::safe_origin;
+#[cfg(target_os = "linux")]
+use super::{Bound, IDLE, SESSION, provider, recv, send};
 use crate::{
     network,
     schema::{new_id, uuid},
@@ -13,6 +15,9 @@ use std::{
     env,
     io::{self, IsTerminal, Read, Write},
     path::PathBuf,
+};
+#[cfg(target_os = "linux")]
+use std::{
     thread,
     time::{Duration, Instant},
 };
@@ -74,26 +79,47 @@ struct Endpoint {
     path: String,
     headers: Vec<String>,
     binary: bool,
+    #[serde(
+        default,
+        rename = "readOnly",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    read_only: bool,
 }
 
 pub(super) struct Session {
+    expected: Option<String>,
     hub: String,
     secret: String,
     agent: ureq::Agent,
 }
 
 impl Session {
-    fn new(hub: &str, secret: String) -> Result<Self> {
+    pub(super) fn new(hub: &str, secret: String) -> Result<Self> {
         safe_origin(hub)?;
         check(&secret)?;
         let ca = env::var_os("WH_CA_FILE").map(PathBuf::from);
         Ok(Self {
             hub: hub.into(),
+            expected: None,
             secret,
             agent: network::agent(ca.as_deref())?,
         })
     }
 
+    pub(super) fn saved(hub: &str, secret: String, principal: String) -> Result<Self> {
+        let mut session = Self::new(hub, secret)?;
+        session.expected = Some(principal);
+        Ok(session)
+    }
+    pub(super) fn identity(&self) -> Result<(String, String)> {
+        let info = self.current()?;
+        Ok((info.principal_id, info.expires_at))
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn into_parts(self) -> (String, String) {
+        (self.hub, self.secret)
+    }
     fn current(&self) -> Result<Current> {
         let mut response = self
             .agent
@@ -110,6 +136,12 @@ impl Session {
         let current: Current = serde_json::from_slice(&raw)
             .map_err(|_| anyhow::anyhow!("invalid Hub token response"))?;
         uuid(&current.principal_id)?;
+        ensure!(
+            self.expected
+                .as_ref()
+                .is_none_or(|id| id == &current.principal_id),
+            "saved identity changed"
+        );
         ensure!(
             current.version == 1
                 && !current.scopes.is_empty()
@@ -147,6 +179,30 @@ impl Session {
         );
         let current = self.current()?;
         let op = req["operation"].as_str().unwrap_or("");
+        // These public v1 reads are anonymous. Never attach a bearer credential
+        // to the public catalog or use a public search for a private query.
+        let public = match op {
+            "resources.catalog.list" => Some("/v1/public/resources"),
+            "resources.catalog.get" => Some("/v1/public/resources/:resourceId"),
+            "search.query" if kind == "describe" || req["input"]["query"]["scope"] == "public" => {
+                Some("/v1/search")
+            }
+            _ => None,
+        };
+        if let Some(path) = public.filter(|_| matches!(kind, "call" | "describe")) {
+            let endpoint = Endpoint {
+                id: op.into(),
+                method: "GET".into(),
+                path: path.into(),
+                headers: vec![],
+                binary: false,
+                read_only: false,
+            };
+            if kind == "describe" {
+                return Ok(json!({"status":200,"body":endpoint}));
+            }
+            return self.call(&endpoint, req, false);
+        }
         let body = match kind {
             "status" => json!({"connected":true,"mode":"token","hub":self.hub,
                 "principal":current.principal_id,"sessionExpiresAt":current.expires_at,
@@ -156,7 +212,7 @@ impl Session {
                     .endpoints
                     .iter()
                     .filter(|e| e.id.starts_with(op))
-                    .map(|e| json!({"id":e.id,"method":e.method,"write":e.method!="GET"}))
+                    .map(|e| json!({"id":e.id,"method":e.method,"write":e.method!="GET"&&!e.read_only}))
                     .collect::<Vec<_>>()
             ),
             "whoami" => json!({"principal":{"id":current.principal_id},
@@ -168,7 +224,7 @@ impl Session {
                     .find(|e| e.id == op)
                     .context("operation unavailable for this personal access token")?;
                 if kind == "call" {
-                    return self.call(endpoint, req);
+                    return self.call(endpoint, req,true);
                 }
                 json!(endpoint)
             }
@@ -176,15 +232,17 @@ impl Session {
         Ok(json!({"status":200,"body":body}))
     }
 
-    fn call(&self, endpoint: &Endpoint, req: &Value) -> Result<Value> {
+    fn call(&self, endpoint: &Endpoint, req: &Value, authenticated: bool) -> Result<Value> {
         let input = &req["input"];
-        let write = endpoint.method != "GET";
+        let write = endpoint.method != "GET" && !endpoint.read_only;
         ensure!(!write || req["write"] == true, "changes require --write");
         let url = endpoint.url(&self.hub, input)?;
         let mut request = Request::builder()
             .method(endpoint.method.as_str())
-            .uri(url.as_str())
-            .header("Authorization", format!("Bearer {}", self.secret));
+            .uri(url.as_str());
+        if authenticated {
+            request = request.header("Authorization", format!("Bearer {}", self.secret));
+        }
         let mut operation_id = None;
         if let Some(values) = input.get("headers") {
             for (name, value) in values.as_object().context("expected a headers object")? {
@@ -220,7 +278,7 @@ impl Session {
         } else {
             ensure!(req.get("binary").is_none(), "unexpected --file");
             if let Some(body) = input.get("body") {
-                ensure!(write, "unexpected GET body");
+                ensure!(endpoint.method != "GET", "unexpected GET body");
                 request = request.header("content-type", "application/json");
                 serde_json::to_vec(body)?
             } else {
@@ -244,9 +302,18 @@ impl Session {
             .headers()
             .get("content-type")
             .is_some_and(|v| v.as_bytes().starts_with(b"application/octet-stream"));
+        let content_range = response
+            .headers()
+            .get("content-range")
+            .map(|h| h.to_str())
+            .transpose()?
+            .map(str::to_owned);
         let data = response.body_mut().with_config().limit(MAX).read_to_vec()?;
         let mut reply = json!({"status":status.as_u16(),"operationId":operation_id});
         if binary {
+            if let Some(range) = content_range {
+                reply["headers"] = json!({"content-range":range});
+            }
             reply["binary"] = json!(STANDARD.encode(data));
         } else if !data.is_empty() {
             reply["body"] = serde_json::from_slice(&data).context("expected JSON from Hub")?;
@@ -309,6 +376,7 @@ impl Endpoint {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn serve(hub: &str, secret: String) -> Result<()> {
     let bound = Bound::open()?;
     let session = Session::new(hub, secret)?;
@@ -319,11 +387,18 @@ pub(super) fn serve(hub: &str, secret: String) -> Result<()> {
                 .try_into()
                 .unwrap_or_default(),
         );
+    let mut git: Option<provider::Provider> = None;
     let mut last = Instant::now();
     while Instant::now() < end && last.elapsed() < IDLE && OffsetDateTime::now_utc() < expires {
         let mut client = match bound.token_listener().accept() {
             Ok((client, _)) => client,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if let Some(provider) = &git {
+                    if provider.poll(&session, hub).unwrap_or(false) {
+                        last = Instant::now();
+                        continue;
+                    }
+                }
                 thread::sleep(Duration::from_millis(50));
                 continue;
             }
@@ -335,6 +410,7 @@ pub(super) fn serve(hub: &str, secret: String) -> Result<()> {
         let id = req["id"].as_str().context("missing request ID")?;
         uuid(id)?;
         if req["kind"] == "logout" {
+            drop(git);
             drop(bound);
             send(
                 &mut client,
@@ -342,7 +418,21 @@ pub(super) fn serve(hub: &str, secret: String) -> Result<()> {
             )?;
             return Ok(());
         }
-        let mut reply = match session.request(&req) {
+        let result = if req["kind"] == "setup_git" {
+            (|| -> Result<Value> {
+                session.identity()?;
+                let write = req["write"] == true;
+                if let Some(provider) = &mut git {
+                    provider.write = write
+                } else {
+                    git = Some(provider::Provider::bind(hub, write)?)
+                }
+                Ok(json!({"status":200,"body":{"hub":hub,"write":write}}))
+            })()
+        } else {
+            session.request(&req)
+        };
+        let mut reply = match result {
             Ok(reply) => reply,
             Err(error) => {
                 let status = match error.downcast_ref::<ureq::Error>() {
@@ -354,6 +444,10 @@ pub(super) fn serve(hub: &str, secret: String) -> Result<()> {
         };
         reply["id"] = json!(id);
         if req["kind"] == "status" && reply["status"] == 200 {
+            if let Some(provider) = &git {
+                reply["body"]["repositoryHttps"] = json!(1);
+                reply["body"]["write"] = json!(provider.write);
+            }
             reply["body"]["remainingSeconds"] =
                 json!(end.saturating_duration_since(Instant::now()).as_secs());
             reply["body"]["idleTimeoutSeconds"] = json!(IDLE.as_secs());
@@ -376,6 +470,7 @@ mod tests {
             path: "/v1/repositories/repositories/:repositoryId".into(),
             headers: vec![],
             binary: false,
+            read_only: false,
         };
         let input = json!({"params":{"repositoryId":"robot"},"query":{"ref":"#branch&other"}});
         assert_eq!(

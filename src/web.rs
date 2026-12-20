@@ -20,30 +20,37 @@ pub enum Auth {
     /// Without a display, an interactive terminal prompts for a hidden token.
     /// For automation, set WH_HUB and WH_TOKEN for each command instead.
     /// Use WH_CA_FILE for a private HTTPS certificate authority.
-    Login {
-        /// HTTPS origin of your ROS Hub, without a trailing slash.
+    Login(Login),
+    /// Verify a session or list local profiles.
+    Status {
+        #[arg(long,conflicts_with_all=["require_web","hub","write"])]
+        all: bool,
         #[arg(long)]
-        hub: String,
-        /// Open a browser and display the pairing code.
-        #[arg(short = 'w', long, conflicts_with_all = ["with_token", "no_open"])]
-        web: bool,
-        /// Read a personal access token from standard input. No browser required.
-        #[arg(long, conflicts_with = "no_open")]
-        with_token: bool,
-        /// Print the pairing URL for a browser on this machine without launching it.
+        require_web: bool,
         #[arg(long)]
-        no_open: bool,
-        /// Keep the agent in this terminal until disconnected.
+        hub: Option<String>,
         #[arg(long)]
-        foreground: bool,
+        write: bool,
     },
-    /// Verify the current account and permissions.
-    Status,
-    /// Disconnect this computer's wh agent without logging out of the website.
-    Logout {
-        /// Also request sign-out of this ROS Hub browser session, after approval.
+    /// Switch to a saved account and Hub.
+    Switch { profile: String },
+    /// Replace the active credential for the same account.
+    Refresh {
         #[arg(long)]
+        with_token: bool,
+    },
+    /// Enable the local wasm-git HTTPS provider. Write access is opt-in.
+    #[cfg(target_os = "linux")]
+    SetupGit {
+        #[arg(long)]
+        write: bool,
+    },
+    /// Disconnect an agent or delete a saved credential.
+    Logout {
+        #[arg(long, conflicts_with = "profile")]
         web: bool,
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Request an interactive, scope-specific verification on the website.
     Reauth {
@@ -53,6 +60,33 @@ pub enum Auth {
         #[arg(long)]
         id: Option<String>,
     },
+}
+#[derive(Args)]
+pub struct Login {
+    /// Canonical HTTPS origin, defaults to WH_HUB or configured Hub.
+    #[arg(long)]
+    pub hub: Option<String>,
+    /// Open the browser for approval.
+    #[arg(short='w',long,conflicts_with_all=["with_token","no_open","device"])]
+    pub web: bool,
+    /// Read a personal access token from standard input.
+    #[arg(long,conflicts_with_all=["no_open","device"])]
+    pub with_token: bool,
+    /// Print a same-computer browser pairing URL.
+    #[arg(long, conflicts_with = "device")]
+    pub no_open: bool,
+    /// Approve on another device with a one-time code.
+    #[arg(long)]
+    pub device: bool,
+    /// Keep the temporary agent in this terminal.
+    #[arg(long)]
+    pub foreground: bool,
+    /// Choose credential storage. File storage is plaintext, mode 0600.
+    #[arg(long, value_enum)]
+    pub store: Option<crate::accounts::Store>,
+    /// Name a persistent profile. Defaults to system credential storage.
+    #[arg(long)]
+    pub profile: Option<String>,
 }
 #[derive(ValueEnum, Clone)]
 pub enum Scope {
@@ -81,23 +115,76 @@ impl Scope {
     }
 }
 pub fn auth(cmd: Auth) -> Result<()> {
+    use crate::accounts;
     let req = match cmd {
-        Auth::Login {
+        Auth::Login(args) => return agent::credentials::login(args),
+        Auth::Switch { profile } => {
+            agent::credentials::idle()?;
+            return accounts::switch(profile);
+        }
+        Auth::Refresh { with_token } => return agent::credentials::refresh(with_token),
+        #[cfg(target_os = "linux")]
+        Auth::SetupGit { write } => return agent::setup_git(write),
+        Auth::Status { all: true, .. } => return accounts::list(),
+        Auth::Status {
+            require_web,
             hub,
-            web,
-            with_token,
-            no_open,
-            foreground,
-        } => return agent::login(&hub, web, with_token, no_open, foreground),
-        Auth::Logout { web: false } => json!({"kind":"logout"}),
-        Auth::Logout { web: true } => json!({"kind":"signout","write":true}),
-        Auth::Status => json!({"kind":"status"}),
+            write,
+            ..
+        } => {
+            let value = exchange(json!({"kind":"status"}))?;
+            let b = &value["body"];
+            if let Some(expected) = hub {
+                ensure!(
+                    value["hub"] == expected || b["hub"] == expected,
+                    "connected to a different Hub; select the correct profile"
+                )
+            }
+            if require_web {
+                ensure!(
+                    value["hub"].is_string() && b["mode"] != "token",
+                    "this operation requires a paired browser; disconnect the token agent or unset WH_TOKEN before --web"
+                )
+            }
+            if write {
+                ensure!(
+                    b["write"] == true,
+                    "connect with browser write requests enabled"
+                )
+            }
+            return output(value, None);
+        }
+        Auth::Logout {
+            web: false,
+            profile,
+        } => {
+            if let Some(name) = profile {
+                agent::credentials::idle()?;
+                return accounts::remove(&name);
+            }
+            if !agent::running()? && std::env::var_os("WH_TOKEN").is_none() {
+                if let Some((name, _)) = accounts::active()? {
+                    return accounts::remove(&name);
+                }
+            }
+            json!({"kind":"logout"})
+        }
+        Auth::Logout { web: true, .. } => json!({"kind":"signout","write":true}),
         Auth::Reauth { scope, id } => json!({"kind":"reauth","scope":scope.body(id)?}),
     };
     output(exchange(req)?, None)
 }
 #[derive(Args)]
 pub struct Api {
+    /// Follow cursor pagination for GET list endpoints.
+    #[arg(long)]
+    paginate: bool,
+    /// Typed field such as params.projectId=UUID or body.draft=true.
+    #[arg(short = 'F', long = "field")]
+    fields: Vec<String>,
+    /// Literal string field.
+    #[arg(short = 'f', long = "raw-field")]
+    raw_fields: Vec<String>,
     /// list [prefix], describe <endpoint>, or a Hub endpoint ID.
     #[arg(default_value = "list")]
     operation: String,
@@ -116,7 +203,7 @@ pub struct Api {
     write: bool,
 }
 const MAX: usize = 32 * 1024 * 1024;
-fn input(path: Option<PathBuf>) -> Result<Value> {
+pub fn input(path: Option<PathBuf>) -> Result<Value> {
     let Some(path) = path else {
         return Ok(json!({}));
     };
@@ -144,7 +231,12 @@ pub fn api(cmd: Api) -> Result<()> {
     let req = match cmd.operation.as_str() {
         "describe" | "list" => {
             ensure!(
-                !cmd.write && cmd.file.is_none() && cmd.input.is_none(),
+                !cmd.write
+                    && cmd.file.is_none()
+                    && cmd.input.is_none()
+                    && !cmd.paginate
+                    && cmd.fields.is_empty()
+                    && cmd.raw_fields.is_empty(),
                 "list and describe take no request input"
             );
             if cmd.operation == "describe" {
@@ -154,7 +246,32 @@ pub fn api(cmd: Api) -> Result<()> {
         }
         op => {
             ensure!(cmd.name.is_none(), "use --input for parameters");
-            let data = input(cmd.input)?;
+            let mut data = input(cmd.input)?;
+            for (fields, raw) in [(cmd.fields, false), (cmd.raw_fields, true)] {
+                for field in fields {
+                    let (key, value) = field.split_once('=').context("expected key=value")?;
+                    let (part, key) = key.split_once('.').unwrap_or(("body", key));
+                    ensure!(
+                        matches!(part, "params" | "query" | "headers" | "body") && !key.is_empty(),
+                        "expected params, query, headers or body"
+                    );
+                    if data.get(part).is_none() {
+                        data[part] = json!({});
+                    }
+                    let map = data[part]
+                        .as_object_mut()
+                        .context("field conflicts with non-object")?;
+                    ensure!(!map.contains_key(key), "duplicate field");
+                    map.insert(
+                        key.into(),
+                        if raw || part == "params" || part == "headers" {
+                            json!(value)
+                        } else {
+                            serde_json::from_str(value).unwrap_or_else(|_| json!(value))
+                        },
+                    );
+                }
+            }
             let mut req = json!({"kind":"call","operation":op,"input":data,"write":cmd.write,"download":cmd.output.is_some()});
             if let Some(path) = cmd.file {
                 ensure!(
@@ -166,7 +283,57 @@ pub fn api(cmd: Api) -> Result<()> {
             req
         }
     };
-    output(exchange(req)?, cmd.output)
+    output(pages(req, cmd.paginate)?, cmd.output)
+}
+pub fn pages(mut request: Value, paginate: bool) -> Result<Value> {
+    if !paginate {
+        return exchange(request);
+    }
+    ensure!(
+        request["write"] != true && request["binary"].is_null(),
+        "pagination is for list reads only"
+    );
+    let meta = exchange(json!({"kind":"describe","operation":request["operation"]}))?;
+    ensure!(meta["body"]["method"] == "GET", "pagination requires GET");
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    loop {
+        let mut response = exchange(request.clone())?;
+        let body = &mut response["body"];
+        let page = body
+            .get_mut("items")
+            .and_then(Value::as_array_mut)
+            .context("expected paginated items")?;
+        items.append(page);
+        ensure!(items.len() <= 100_000, "pagination exceeds 100000 items");
+        let (key, next) = if body.get("nextCursor").is_some() {
+            ("cursor", &body["nextCursor"])
+        } else {
+            (
+                "after",
+                body.get("next")
+                    .context("unsupported pagination contract")?,
+            )
+        };
+        if next.is_null() {
+            body["items"] = json!(items);
+            return Ok(response);
+        }
+        ensure!(next.is_string() || next.is_u64(), "unsupported cursor");
+        let cursor = next
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| next.to_string());
+        ensure!(
+            !cursor.is_empty() && seen.len() < 1000 && seen.insert(cursor.to_owned()),
+            "invalid pagination cursor"
+        );
+        ensure!(
+            request["input"]["query"].is_null() || request["input"]["query"].is_object(),
+            "invalid query"
+        );
+        request["input"]["query"][key] = next.clone();
+    }
 }
 pub fn whoami() -> Result<()> {
     output(exchange(json!({"kind":"whoami"}))?, None)
@@ -195,7 +362,7 @@ pub fn binary(reply: &Value) -> Result<Vec<u8>> {
             .context("missing binary response")?,
     )?)
 }
-fn output(reply: Value, path: Option<PathBuf>) -> Result<()> {
+pub fn output(reply: Value, path: Option<PathBuf>) -> Result<()> {
     if !reply["operationId"].is_null() {
         eprintln!("Operation ID: {}", reply["operationId"])
     }
@@ -208,7 +375,7 @@ fn output(reply: Value, path: Option<PathBuf>) -> Result<()> {
         value["remainingSeconds"] = reply["remainingSeconds"].clone();
         value["idleTimeoutSeconds"] = reply["idleTimeoutSeconds"].clone();
     }
-    let body = serde_json::to_string_pretty(&value)?;
+    let body = crate::cli::format(&value)?;
     if let Some(path) = path {
         save(&path, body.as_bytes())?
     } else {

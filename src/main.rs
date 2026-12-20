@@ -1,25 +1,53 @@
 #![forbid(unsafe_code)]
+mod accounts;
+#[cfg(target_os = "linux")]
 mod agent;
+#[cfg(target_os = "linux")]
 mod bundle;
+mod cli;
+#[cfg(target_os = "linux")]
 mod deploy;
+#[cfg(target_os = "linux")]
 mod journal;
+#[cfg(target_os = "linux")]
 mod network;
+#[cfg(target_os = "linux")]
 mod permissions;
+#[cfg(not(target_os = "linux"))]
+mod portable;
+#[cfg(target_os = "linux")]
 mod schema;
 #[cfg(target_os = "linux")]
 mod signing;
+#[cfg(target_os = "linux")]
 mod target;
+#[cfg(target_os = "linux")]
+mod transfers;
 mod web;
+#[cfg(not(target_os = "linux"))]
+use portable::{network, schema, target};
+#[cfg(not(target_os = "linux"))]
+#[path = "agent/portable.rs"]
+mod agent;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
+#[cfg(target_os = "linux")]
+use anyhow::ensure;
+#[cfg(target_os = "linux")]
 use bundle::Bundle;
-use clap::{Args, Parser, Subcommand};
+#[cfg(target_os = "linux")]
+use clap::Args;
+use clap::{Parser, Subcommand};
+#[cfg(target_os = "linux")]
 use network::Hub;
+#[cfg(target_os = "linux")]
 use schema::{Handoff, MAX_ARCHIVE, read};
+#[cfg(target_os = "linux")]
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
+#[cfg(target_os = "linux")]
 use target::{Target, save};
 
 #[derive(Parser)]
@@ -27,9 +55,13 @@ use target::{Target, save};
 struct Cli {
     #[command(subcommand)]
     command: Action,
+    #[command(flatten)]
+    format: cli::Format,
 }
 #[derive(Subcommand)]
 enum Action {
+    #[command(flatten)]
+    Tools(cli::Tools),
     /// Sign in with a browser or personal access token, check status or sign out.
     #[command(subcommand)]
     Auth(web::Auth),
@@ -48,10 +80,13 @@ enum Action {
         file: Option<PathBuf>,
     },
     /// Create a private Ed25519 PKCS#8 key and print its public SPKI PEM.
+    #[cfg(target_os = "linux")]
     Keygen { key: PathBuf },
     /// Inspect the internal file digests and imports, without executing anything.
+    #[cfg(target_os = "linux")]
     Inspect { archive: PathBuf },
     /// Download a fixed public release and obtain a fresh, target-bound handoff.
+    #[cfg(target_os = "linux")]
     Pull {
         target: PathBuf,
         resource: String,
@@ -66,8 +101,10 @@ enum Action {
         web: bool,
     },
     /// Stage and verify a deployment, display the plan and its approval digest.
+    #[cfg(target_os = "linux")]
     Plan(Package),
     /// Verify and run once, after local approval and Hub acknowledgement.
+    #[cfg(target_os = "linux")]
     Deploy {
         #[command(flatten)]
         package: Package,
@@ -76,8 +113,10 @@ enum Action {
         approve: Option<String>,
     },
     /// Resend signed receipts for one attempt without launching the VM.
+    #[cfg(target_os = "linux")]
     Sync { target: PathBuf, attempt: String },
 }
+#[cfg(target_os = "linux")]
 #[derive(Args)]
 struct Package {
     target: PathBuf,
@@ -92,6 +131,7 @@ struct Package {
     web: bool,
 }
 
+#[cfg(target_os = "linux")]
 fn execute(p: Package, plan: bool, approval: Option<&str>) -> Result<()> {
     let t = Target::load(&p.target)?;
     let h: Handoff = serde_json::from_slice(&read(&p.handoff, 262144)?)?;
@@ -111,6 +151,7 @@ fn execute(p: Package, plan: bool, approval: Option<&str>) -> Result<()> {
     drop(data);
     deploy::run(&hub, &h, &bundle, plan, approval)
 }
+#[cfg(target_os = "linux")]
 fn pull(
     t: Target,
     resource: &str,
@@ -154,8 +195,20 @@ fn pull(
     );
     Ok(())
 }
-fn main() -> Result<()> {
-    match Cli::parse().command {
+fn main() -> std::process::ExitCode {
+    if let Err(e) = run() {
+        eprintln!("Error: {e:#}");
+        return std::process::ExitCode::from(cli::exit_code(&e));
+    }
+    std::process::ExitCode::SUCCESS
+}
+fn run() -> Result<()> {
+    let mut args: Vec<String> = std::env::args().collect();
+    accounts::alias(&mut args)?;
+    let cli = Cli::parse_from(args);
+    cli::use_format(cli.format)?;
+    match cli.command {
+        Action::Tools(cmd) => cli::dispatch(cmd),
         Action::Auth(cmd) => web::auth(cmd),
         Action::Api(cmd) => web::api(cmd),
         Action::Whoami => web::whoami(),
@@ -163,13 +216,16 @@ fn main() -> Result<()> {
         Action::Signing(cmd) => signing::manage(cmd),
         #[cfg(target_os = "linux")]
         Action::Sign { operation, file } => signing::sign(operation, file),
+        #[cfg(target_os = "linux")]
         Action::Keygen { key } => target::keygen(&key),
+        #[cfg(target_os = "linux")]
         Action::Inspect { archive } => {
             let b = Bundle::parse(&read(&archive, MAX_ARCHIVE)?, None)?;
             b.describe();
             println!("Internal digests only. Run plan to verify trusted signatures.");
             Ok(())
         }
+        #[cfg(target_os = "linux")]
         Action::Pull {
             target,
             resource,
@@ -185,8 +241,11 @@ fn main() -> Result<()> {
             sources.as_deref(),
             web,
         ),
+        #[cfg(target_os = "linux")]
         Action::Plan(p) => execute(p, true, None),
+        #[cfg(target_os = "linux")]
         Action::Deploy { package, approve } => execute(package, false, approve.as_deref()),
+        #[cfg(target_os = "linux")]
         Action::Sync { target, attempt } => {
             journal::sync(&Hub::new(&Target::load(&target)?)?, &attempt)
         }

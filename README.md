@@ -2,7 +2,7 @@
 
 ROS Hub 的 Rust 命令行客户端。通过浏览器或个人访问令牌登录，按账号权限查询和管理资源。下载指定版本的 Wasm ROS 应用，检查主模块和预加载库，调用本地 WROS 工具链验证签名，在用户确认后运行一次，并向 Hub 发送带签名的执行回执。
 
-当前版本面向 Linux。发布包包含 `wh` 和本文档。部署还需要本机已配置的 `wros-deployer`、`uwvm2-ros`、`wasm-cosign`、相应策略和 Hub 注册目标。
+部署和同机浏览器配对面向 Linux。发布包包含 `wh` 和本文档。部署还需要本机已配置的 `wros-deployer`、`uwvm2-ros`、`wasm-cosign`、相应策略和 Hub 注册目标。
 
 ## 安装
 
@@ -38,9 +38,27 @@ wh auth logout
 ```
 
 - 输入只包含个人令牌。不要把密码、Cookie 或 `Bearer` 前缀放进去。文件应仅本人可读。私有 CA 用 `WH_CA_FILE` 指向可信 PEM 文件。
-- 登录和后续命令通过 HTTPS 核验令牌。令牌只在本机代理内存中保留，最长 1 小时，空闲 15 分钟断开。过期或被撤销的令牌无法继续使用。退出只断开本机连接，在网页撤销可停用令牌。
+- 登录和后续命令通过 HTTPS 核验令牌。Linux 临时会话仅在代理内存中保留令牌，最长 1 小时，空闲 15 分钟断开。过期或被撤销的令牌无法继续使用。退出只断开本机连接，在网页撤销可停用令牌。
 - `wh whoami` 显示主体 ID、令牌范围和有效期。`wh api list` 列出与授权范围匹配的操作，实际资源权限仍由 Hub 核对。修改需加 `--write`。网页确认和二次验证仍需浏览器配对。
 - 脚本可由密钥管理工具注入 `WH_TOKEN` 并设置 `WH_HUB=https://hub.example.org`，直接运行 `wh auth status`、`wh whoami` 或 `wh api`。环境变量优先，不启动代理。结束时用 `unset WH_TOKEN`。项目服务账号的 `tokenFile` 仍按目标配置使用。
+
+## 设备授权和账号切换
+
+在没有桌面的终端上执行以下命令。用另一台可信设备访问终端显示的地址，在个人访问凭据页选择「授权另一台设备上的 wh」，输入终端上的设备码，核对工作空间、项目、操作和到期时间并完成二次验证。设备码五分钟内有效，只能领取一次。只批准自己刚发起的登录。
+
+~~~sh
+wh auth login --hub https://hub.example.org --device --profile work
+wh auth status --all
+wh auth switch work
+wh auth refresh --with-token < /secure/path/new.token
+wh auth logout --profile work
+~~~
+
+Linux 的 `--web` 连接同机浏览器，`--no-open` 只打印同机配对地址。`--device` 和 `--with-token` 默认使用临时代理。指定 `--profile` 保存具名账号，默认使用系统凭据库，Linux 需要 `secret-tool`。无凭据库的 Unix 环境可以显式选择 `--store file`，令牌明文保存在权限为 0700 的 `WH_CONFIG_DIR` 或默认配置目录中，文件权限为 0600。保存失败不会自动改用明文。`WH_TOKEN` 优先，其次为运行中的代理和当前保存的账号。切换或替换保存的账号前，先停用环境令牌并断开当前代理。刷新和退出只替换或删除本地凭据，旧令牌须在 Hub 撤销。
+
+macOS 13 及以上与 Windows x86_64 支持令牌、设备授权和 API 命令。`--web` 在这些系统上打开设备授权页，默认保存在钥匙串或由 Windows 当前用户保护的凭据文件中。浏览器逐次确认、本机签署、部署和 wasm-git HTTPS 代理仅在 Linux 上提供。
+
+在 Linux 上用 `wh auth setup-git` 为令牌账号启用临时只读代理，`wh auth setup-git --write` 允许同一系统用户的进程请求推送。必须给令牌授予仓库查询、快照和版本包读取权限，推送还需提交选项、分片上传、文件登记和仓库提交权限。代理在 `wh auth logout` 后停止，已保存的账号可另行删除。
 
 ## 通过网页登录
 

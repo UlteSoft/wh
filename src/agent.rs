@@ -1,6 +1,8 @@
 //! Short-lived local sessions. Browser credentials stay on the Hub page.
 //! A token session keeps its scoped credential in agent memory only.
 mod token;
+pub mod credentials;
+mod provider;
 use crate::schema::{hash, new_id, uuid};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -111,10 +113,63 @@ fn send(s: &mut UnixStream, data: &Value) -> Result<()> {
     s.write_all(&b)?;
     Ok(())
 }
-pub fn request(mut message: Value) -> Result<Value> {
+pub fn running() -> Result<bool> {
+    let path = local_path()?;
+    if !path.exists() {
+        return Ok(false);
+    }
+    let lock = File::options()
+        .write(true)
+        .open(path.with_file_name("agent.lock"))?;
+    Ok(lock.try_lock().is_err())
+}
+pub fn request(message: Value) -> Result<Value> {
     if let Some(session) = token::environment()? {
         return session.request(&message);
     }
+    if !running()? {
+        if let Some(session) = credentials::saved()? {
+            return session.request(&message);
+        }
+    }
+    local_request(message)
+}
+pub fn setup_git(write: bool) -> Result<()> {
+    if !running()? {
+        let session = match token::environment()? {
+            Some(s) => s,
+            None => credentials::saved()?.context("run wh auth login first")?,
+        };
+        session.identity()?;
+        let (hub, secret) = session.into_parts();
+        start(&hub, Some(secret), false, false)?;
+    } else {
+        ensure!(
+            std::env::var_os("WH_TOKEN").is_none(),
+            "unset WH_TOKEN or disconnect the existing agent first"
+        );
+        let s = local_request(json!({"kind":"status"}))?;
+        if s["body"]["mode"] != "token" {
+            ensure!(
+                s["body"]["repositoryHttps"] == 1 && (!write || s["body"]["write"] == true),
+                "pair with browser repository support and the requested permissions"
+            );
+            return Ok(());
+        }
+    }
+    let r = local_request(json!({"kind":"setup_git","write":write}))?;
+    ensure!(
+        r["status"] == 200,
+        "could not register wasm-git provider: {}",
+        r["error"]
+    );
+    eprintln!(
+        "wasm-git provider active for {}. Unset WH_TOKEN if set, then use wh auth logout to disconnect.",
+        r["body"]["hub"]
+    );
+    Ok(())
+}
+fn local_request(mut message: Value) -> Result<Value> {
     let mut s = UnixStream::connect(local_path()?).context(
         "no browser connection or token session; run wh auth login --hub https://your-hub",
     )?;
@@ -128,7 +183,7 @@ pub fn request(mut message: Value) -> Result<Value> {
     ensure!(reply["id"] == id, "invalid response ID");
     Ok(reply)
 }
-fn safe_origin(hub: &str) -> Result<()> {
+pub(crate) fn safe_origin(hub: &str) -> Result<()> {
     let url = url::Url::parse(hub)?;
     ensure!(
         url.scheme() == "https" && url.origin().ascii_serialization() == hub,
@@ -469,6 +524,15 @@ pub fn login(
     } else {
         None
     };
+    start(hub, secret, no_open, foreground)
+}
+pub(super) fn start(
+    hub: &str,
+    secret: Option<String>,
+    no_open: bool,
+    foreground: bool,
+) -> Result<()> {
+    let token_login = secret.is_some();
     if foreground {
         return match secret {
             Some(secret) => token::serve(hub, secret),
@@ -476,7 +540,9 @@ pub fn login(
         };
     }
     let mut broker = Command::new(std::env::current_exe()?);
-    broker.args(["auth", "login", "--foreground", "--hub", hub]);
+    broker
+        .env_remove("WH_TOKEN")
+        .args(["auth", "login", "--foreground", "--hub", hub]);
     if token_login {
         broker.arg("--with-token").stdin(Stdio::piped());
     } else {
