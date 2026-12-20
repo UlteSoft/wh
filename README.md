@@ -6,6 +6,8 @@ ROS Hub 的 Rust 命令行客户端。通过浏览器或个人访问令牌登录
 
 ## 安装
 
+Hub 配套版请按页面提供的命令校验并安装。下列 GitHub 下载示例适用于已有的 0.5.2 版本。
+
 从 [GitHub Releases](https://github.com/UlteSoft/wh/releases/tag/v0.5.2) 下载对应平台的压缩包和 `SHA256SUMS`，在下载目录核对摘要后安装。Linux 和 macOS 提供 x86_64、aarch64 两种架构，Windows 提供 x86_64。Linux x86_64 示例使用以下命令，ARM64 请将文件名中的 `x86_64` 改成 `aarch64`。
 
 ```sh
@@ -30,6 +32,23 @@ cargo test --locked
 cargo build --release --locked
 ./target/release/wh --help
 ```
+
+## Hub 自动安装部署助手
+
+Linux 客户端 0.5.3 支持 Hub 的 `--assist` 交接选项。使用 [部署助手 v0.6.0](https://github.com/UlteSoft/wasmros-deploy-assistant/releases/tag/v0.6.0) 的独立可执行文件，目标机需提供 glibc、允许执行的私有临时目录和 cgroup v2。主机配置、受信任的签名工具、监督运行时、密钥和授权策略由目标管理员提供。
+
+```sh
+wh assistant --from https://hub.example.org inspect
+wh plan /etc/wh/target.json run/handoff.json run/release.tar --assist
+wh deploy /etc/wh/target.json run/handoff.json run/release.tar --assist --assist-profile front
+```
+
+- 首次使用按本机系统与架构从 HTTPS Hub 下载 `/assets/wros-assist-0.6.0-平台.bin`。下载不带登录凭据，不跟随重定向。核验内置的长度和 SHA-256 后写入私有 assistants 缓存，每次启动前复核。失败时停止本次部署。目标交接使用目标文件的 Hub 与 CA。独立命令可用 `--from` 或已配置的 Hub。
+- `wh assistant` 始终使用受管程序。未设置旧别名时也可以用 `wh assist`。已有手动安装的别名继续有效，不参与 `--assist` 的核验。
+- 默认使用 `/etc/wros-assist/profiles.json`，可用 `--assist-config` 指定受保护的配置绝对路径。按助手格式将目标类型设为 `hub`，固定当前 wh 与目标文件的绝对路径和摘要。升级后须重新核对。缺少默认文件时只做设备盘点和 CPU 预算。指定配置、配置名或 `--assist-controllers` 时必须匹配，不能降级。
+- 仿真需要推进中的时钟和输入话题。实机按驱动及型号或 USB 身份匹配。多个候选用 `--assist-profile` 选择。指定 `--assist-controllers` 时还要有可用的 ros2_control。输入话题采样需要目标机上的 `/usr/bin/timeout`。XML 用摘要绑定配置、匹配设备、仿真时钟状态和控制器清单，保留原始观测在本机。确认后复查绑定与 CPU 预算。变化时重新审阅。
+- 探测信息只保留在目标端。wh 用实际导入与审核过的权限生成 XML，向 wros-deployer 申请验签和本地审批。Hub 交接不加载未登记厂商驱动。独立原生驱动清单请使用助手的本地生成和审批流程。
+- 预览与执行均把主模块、所有预加载模块和权限建议的长度与 SHA-256 绑定到 `deployment.lock`，由 XML 固定锁文件摘要。初始安全代为 1，目标已有更高安全代时须由管理员提供适配其策略的发布方案，不能清除防回退记录。
 
 ## 纯命令行登录
 
@@ -238,7 +257,7 @@ wh inspect release.tar
 2. 在 ROS Hub 的消费项目中，用公钥、目标 ID 和策略摘要注册并启用目标。保留私钥在本机。不用 `--web` 下载时需要该项目的短期服务账号令牌，操作范围为 `artifacts.package.manifest`、`artifacts.package.range`、`artifacts.package.handoff` 和 `artifacts.package.deployment`。将纯令牌放在 `tokenFile`，不要加 `Bearer` 前缀。
 3. 仅使用自己信任的工具和策略，按下方结构写入 `target.json`。替换所有示例路径、UUID、域名和摘要。摘要为 64 位小写十六进制，只有 `policyDigest` 带 `sha256:` 前缀。若使用内部 CA，将 `caFile` 设为该 CA 的 PEM 绝对路径。
 4. 签名部署前请将示例中的 UID 与 GID 换成目标专用的非零标识，指定已委派的 cgroup v2 目录，核对受信任的运行时签名证书和 ELF 验证器。按需列出允许的 WASI 操作。
-5. 配置、令牌、私钥的权限设为 `0600`，已有的状态目录设为 `0700`。工具文件不能允许组或其他人写入。保护配置及其父目录，配置指定了本机执行的程序。
+5. 配置、令牌、私钥的权限设为 `0600`，已有的状态目录设为 `0700`。工具文件不能允许组或其他人写入。工作负载账号须可执行运行时并读取其依赖、VM 策略和公开信任根。VM 防回退目录及内部状态文件均由该账号独占。保护配置及其父目录，配置指定了本机执行的程序。
 
 ```json
 {

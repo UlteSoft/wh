@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod accounts;
+mod assistant;
 #[cfg(target_os = "linux")]
 mod agent;
 #[cfg(target_os = "linux")]
@@ -65,6 +66,15 @@ struct Cli {
 enum Action {
     #[command(flatten)]
     Tools(cli::Tools),
+    /// Run the pinned deployment assistant. Fetch from the Hub on first use.
+    #[command(name = "assistant")]
+    Assist {
+        /// Canonical HTTPS origin for the assistant download.
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Sign in with a browser or personal access token, check status or sign out.
     #[command(subcommand)]
     Auth(web::Auth),
@@ -122,6 +132,8 @@ enum Action {
 #[cfg(target_os = "linux")]
 #[derive(Args)]
 struct Package {
+    #[command(flatten)]
+    assistant: assistant::admission::Options,
     target: PathBuf,
     handoff: PathBuf,
     /// If omitted, fetch the package from the configured Hub.
@@ -152,7 +164,7 @@ fn execute(p: Package, plan: bool, approval: Option<&str>) -> Result<()> {
     };
     let bundle = Bundle::parse(&data, Some(&h))?;
     drop(data);
-    deploy::run(&hub, &h, &bundle, plan, approval)
+    deploy::run(&hub, &h, &bundle, plan, approval, &p.target, &p.assistant)
 }
 #[cfg(target_os = "linux")]
 fn pull(
@@ -207,10 +219,16 @@ fn main() -> std::process::ExitCode {
 }
 fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().collect();
+    // Keep existing explicit aliases usable, including wh 0.5.2 manual installations.
+    // The managed command and --assist admission never dispatch an extension alias.
     accounts::alias(&mut args)?;
+    if args.get(1).is_some_and(|name| name == "assist") {
+        args[1] = "assistant".to_owned();
+    }
     let cli = Cli::parse_from(args);
     cli::use_format(cli.format)?;
     match cli.command {
+        Action::Assist { from, args } => assistant::run(from, args),
         Action::Tools(cmd) => cli::dispatch(cmd),
         Action::Auth(cmd) => web::auth(cmd),
         Action::Api(cmd) => web::api(cmd),

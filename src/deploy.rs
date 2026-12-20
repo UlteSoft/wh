@@ -121,6 +121,8 @@ pub fn run(
     b: &Bundle,
     plan_only: bool,
     approval: Option<&str>,
+    target_path: &Path,
+    assistant: &crate::assistant::admission::Options,
 ) -> Result<()> {
     let t = hub.target;
     t.bind(h)?;
@@ -132,7 +134,11 @@ pub fn run(
     );
     let cfg=t.supervision()?;
     let decisions=Decisions::review(b,h,&cfg.allowed_wasi_operations)?;
-    let xml=b.xml(Some((cfg.uid,cfg.gid)))?;
+    let facts = assistant.inspect(target_path, t, true)?;
+    let mut xml = b.xml_with_quota(Some((cfg.uid, cfg.gid)), facts.as_ref().map(|s| s.quota))?;
+    if let Some(snapshot) = &facts {
+        snapshot.bind_xml(&mut xml);
+    }
     let rights = decisions.xml();
     let (xml, lock) = b.locked(&xml, &rights);
     let manifest=hash(xml.as_bytes());
@@ -178,6 +184,10 @@ pub fn run(
         let mut answer = String::new();
         io::stdin().read_line(&mut answer)?;
         ensure!(answer.trim() == pin, "deployment cancelled");
+    }
+    if facts.is_some() {
+        ensure!(assistant.inspect(target_path, t, false)? == facts,
+            "assistant target or capacity changed while awaiting approval; review a new plan");
     }
     // Hub checks the canonical handoff, registered target key and policy before execution.
     h.check(OffsetDateTime::now_utc())?;

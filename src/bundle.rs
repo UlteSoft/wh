@@ -114,6 +114,10 @@ impl Bundle {
         self.xml(None)
     }
     pub fn xml(&self,identity:Option<(u32,u32)>) -> Result<String> {
+        self.xml_with_quota(identity, None)
+    }
+    pub fn xml_with_quota(&self, identity: Option<(u32, u32)>, quota: Option<u64>) -> Result<String> {
+        let quota = quota.map(|value| format!(r#"cpu-micros="{value}" "#)).unwrap_or_default();
         let files = &self.manifest.files;
         ensure!(files.iter().all(|m|m.name!=crate::permissions::WASI), "reserved host namespace");
         let mut signed=BTreeSet::new();
@@ -157,7 +161,7 @@ impl Bundle {
             if i == 0 {
                 let supervision=identity.map(|(uid,gid)|format!(r#"uid="{uid}" gid="{gid}" recommendations="rights.xml" "#)).unwrap_or_default();
                 xml += &format!(
-                    r#"<vm {attr} id="guest" {supervision}memory-bytes="536870912" pids="16" start-on-boot="false" restart-on-crash="false">"#
+                    r#"<vm {attr} id="guest" {supervision}{quota}memory-bytes="536870912" pids="16" start-on-boot="false" restart-on-crash="false">"#
                 );
             } else {
                 xml += &format!(r#"<library {attr} namespace="{}">"#, m.name);
