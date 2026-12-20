@@ -6,6 +6,8 @@ mod journal;
 mod network;
 mod permissions;
 mod schema;
+#[cfg(target_os = "linux")]
+mod signing;
 mod target;
 mod web;
 
@@ -35,6 +37,16 @@ enum Action {
     Api(web::Api),
     /// Show your ROS Hub identity.
     Whoami,
+    #[cfg(target_os = "linux")]
+    /// Manage personal and organization signing devices.
+    #[command(subcommand)]
+    Signing(signing::Command),
+    #[cfg(target_os = "linux")]
+    /// Approve a pending Hub signing request against a trusted local artifact.
+    Sign {
+        operation: String,
+        file: Option<PathBuf>,
+    },
     /// Create a private Ed25519 PKCS#8 key and print its public SPKI PEM.
     Keygen { key: PathBuf },
     /// Inspect the internal file digests and imports, without executing anything.
@@ -147,6 +159,10 @@ fn main() -> Result<()> {
         Action::Auth(cmd) => web::auth(cmd),
         Action::Api(cmd) => web::api(cmd),
         Action::Whoami => web::whoami(),
+        #[cfg(target_os = "linux")]
+        Action::Signing(cmd) => signing::manage(cmd),
+        #[cfg(target_os = "linux")]
+        Action::Sign { operation, file } => signing::sign(operation, file),
         Action::Keygen { key } => target::keygen(&key),
         Action::Inspect { archive } => {
             let b = Bundle::parse(&read(&archive, MAX_ARCHIVE)?, None)?;
