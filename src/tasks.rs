@@ -1,5 +1,6 @@
 //! Typed commands use the same authenticated endpoint catalog as wh api.
 pub mod actions;
+mod filters;
 mod pulls;
 mod repos;
 mod workflows;
@@ -440,12 +441,7 @@ pub enum Pr {
         #[arg(short = 'R', long)]
         repo: Option<String>,
     },
-    List {
-        #[arg(short = 'R', long)]
-        repo: Option<String>,
-        #[command(flatten)]
-        list: Listing,
-    },
+    List(filters::Pulls),
     View {
         #[command(flatten)]
         target: pulls::Target,
@@ -548,11 +544,7 @@ impl Pr {
                 directory,
                 repo,
             } => actions::checkout(repo, number, directory),
-            Self::List { repo, list } => list.list(
-                "repositories.pulls.list",
-                json!({"repositoryId":repository(repo)?}),
-                json!({}),
-            ),
+            Self::List(list) => list.run(),
             Self::View { target, comments } => target.view(comments),
             Self::Checks {
                 target,
@@ -714,12 +706,7 @@ pub enum Issue {
         #[arg(long, value_delimiter = ',')]
         remove_label: Vec<String>,
     },
-    List {
-        #[command(flatten)]
-        subject: Subject,
-        #[command(flatten)]
-        list: Listing,
-    },
+    List(filters::Issues),
     View {
         issue: String,
     },
@@ -768,9 +755,7 @@ impl Issue {
                 }
                 change.update(changes, add_label, remove_label)
             }
-            Self::List { subject, list } => {
-                list.list("community.issues.list", json!({}), subject.input()?)
-            }
+            Self::List(list) => list.run(),
             Self::View { issue } => {
                 show("community.issues.get", json!({"issueId":issue}), json!({}))
             }
@@ -951,12 +936,7 @@ impl Workflow {
 }
 #[derive(Subcommand)]
 pub enum Run {
-    List {
-        #[arg(long)]
-        project: Option<String>,
-        #[command(flatten)]
-        list: Listing,
-    },
+    List(filters::Runs),
     /// Show run details or retrieve the available log across all pages.
     View(workflows::RunView),
     Watch {
@@ -993,11 +973,7 @@ fn run_info(id: &str) -> Result<Value> {
 impl Run {
     pub fn run(self) -> Result<()> {
         match self {
-            Self::List { project: p, list } => list.list(
-                "execution.workflow-runs.list",
-                json!({"projectId":project(p)?}),
-                json!({}),
-            ),
+            Self::List(list) => list.run(),
             Self::View(view) => view.run(),
             Self::Watch { id, interval } => {
                 let r = run_info(&id)?;

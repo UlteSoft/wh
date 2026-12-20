@@ -423,10 +423,20 @@ impl LogPages {
         Ok(())
     }
 }
-pub fn pages(mut request: Value, paginate: bool) -> Result<Value> {
+pub fn pages(request: Value, paginate: bool) -> Result<Value> {
     if !paginate {
         return exchange(request);
     }
+    collect_pages(request, None, |_| Ok(()))
+}
+
+/// Apply a per-page filter before counting matches. Request only the remaining
+/// capacity so that a continuation never skips unconsumed matching records.
+pub fn collect_pages(
+    mut request: Value,
+    max: Option<usize>,
+    mut filter: impl FnMut(&mut Value) -> Result<()>,
+) -> Result<Value> {
     ensure!(
         request["write"] != true && request["binary"].is_null(),
         "pagination is for list reads only"
@@ -437,11 +447,15 @@ pub fn pages(mut request: Value, paginate: bool) -> Result<Value> {
     let mut items = Vec::new();
     let mut logs = (request["operation"] == "execution.runs.logs").then(LogPages::default);
     loop {
+        if let Some(n) = max {
+            request["input"]["query"]["limit"] = json!((n - items.len()).min(100));
+        }
         let mut response = exchange(request.clone())?;
         let body = &mut response["body"];
         if let Some(state) = &mut logs {
             state.check(&request["input"], body)?;
         }
+        filter(body)?;
         let page = body
             .get_mut("items")
             .and_then(Value::as_array_mut)
@@ -462,8 +476,12 @@ pub fn pages(mut request: Value, paginate: bool) -> Result<Value> {
                     .context("unsupported pagination contract")?,
             )
         };
-        if next.is_null() {
-            body["items"] = json!(items);
+        ensure!(
+            max.is_none_or(|n| items.len() <= n),
+            "server exceeded requested limit"
+        );
+        if next.is_null() || max == Some(items.len()) {
+            body["items"] = Value::Array(items);
             return Ok(response);
         }
         ensure!(next.is_string() || next.is_u64(), "unsupported cursor");

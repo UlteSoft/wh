@@ -98,6 +98,13 @@ wh completion bash
 
 在 Linux 上用 `wh auth setup-git` 为令牌账号启用临时只读代理，`wh auth setup-git --write` 允许同一系统用户的进程请求推送。必须给令牌授予仓库查询、快照和版本包读取权限，推送还需提交选项、分片上传、文件登记和仓库提交权限。用 `wh repo clone robot-nav program` 克隆。代理在 `wh auth logout` 后停止，已保存的账号可另行删除。
 
+### 筛选列表
+
+- `wh pr list --state open --base main --author @me` 列出自己提交到 main 的未关闭 PR，含草稿和合并中的请求。`--draft` 只看草稿，`--head` 指定源分支。`--search` 在标题、分支和提交标识中查找文本。
+- `wh issue list --state open --label bug --label linux --search timeout` 查找同时具有两个标签且标题或正文含有 timeout 的问题。`--author @me` 指定当前账号。
+- `wh run list --workflow checks --status failure --user @me` 按工作流 ID、状态和启动人筛选。`--status completed` 包含所有终态。`--commit` 仅匹配关联 PR 的完整源提交标识。
+- 不加筛选时保持服务端的列表顺序和分页。筛选在客户端逐页执行，`--limit` 限制匹配数，PR 和 Issue 默认 30 条，运行默认 20 条。使用 `--paginate` 读取全部页，此时 `--limit` 表示每页读取数。`--search` 是不区分大小写的文本匹配。
+
 ### 审阅 PR
 
 使用 `wh pr diff 7 -R robot-nav` 比较被审提交的文件，`--name-only` 仅列出路径，`--path nav.wasm` 请求 Hub 对同一路径的两个版本作原生分析。`wh pr view 7 --comments` 包含所有页的评论和审阅意见。`wh pr preview 7` 预览快进条件、目标变化和冲突。
