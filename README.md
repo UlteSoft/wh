@@ -105,6 +105,10 @@ wh completion bash
 - `wh run list --workflow checks --status failure --user @me` 按工作流 ID、状态和启动人筛选。`--status completed` 包含所有终态。`--commit` 仅匹配关联 PR 的完整源提交标识。
 - 不加筛选时保持服务端的列表顺序和分页。筛选在客户端逐页执行，`--limit` 限制匹配数，PR 和 Issue 默认 30 条，运行默认 20 条。使用 `--paginate` 读取全部页，此时 `--limit` 表示每页读取数。`--search` 是不区分大小写的文本匹配。
 
+### 从文件提交正文
+
+PR 与 Issue 的 `create`、`edit`、`comment` 以及 `pr review` 支持 `--body-file`（`-F`）。可指定 UTF-8 文件或用 `-` 从标准输入读取，多行内容和末尾换行保持原样。不可同时传 `--body`。例如 `wh issue comment "$ISSUE_ID" --body-file notes.md --write`，或 `wh pr review 7 -r -F - --write < review.md`。审阅可选 `-a` 批准、`-r` 请求修改、`-c` 仅评论。
+
 ### 审阅 PR
 
 使用 `wh pr diff 7 -R robot-nav` 比较被审提交的文件，`--name-only` 仅列出路径，`--path nav.wasm` 请求 Hub 对同一路径的两个版本作原生分析。`wh pr view 7 --comments` 包含所有页的评论和审阅意见。`wh pr preview 7` 预览快进条件、目标变化和冲突。

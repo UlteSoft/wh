@@ -251,3 +251,24 @@ fn profile_selection_is_scoped_and_ambiguous_requests_do_not_change_state() {
     assert_eq!(cfg["accounts"]["remote"], accounts["remote"]);
     assert!(cfg["accounts"].get("extra").is_none());
 }
+
+#[test]
+fn body_sources_are_exclusive_and_checked_before_writes() {
+    let h = tempfile::tempdir().unwrap();
+    let file = h.path().join("review.md");
+    let path = file.to_str().unwrap();
+    let no_write = invoke(&h, &["pr", "review", "4", "--approve", "--body-file", path]);
+    assert!(String::from_utf8_lossy(&no_write.stderr).contains("--write"));
+    for args in [
+        &["issue", "comment", "id", "-b", "ok", "-F", path, "--write"][..],
+        &["pr", "review", "4", "-c", "-r", "-b", "text", "--write"],
+    ] {
+        assert_eq!(invoke(&h, args).status.code(), Some(2));
+    }
+    fs::write(&file, [0xff, 0xfe]).unwrap();
+    let invalid = invoke(&h, &["pr", "comment", "4", "-F", path, "--write"]);
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("UTF-8"));
+    fs::write(&file, "字".repeat(16_001)).unwrap();
+    let long = invoke(&h, &["issue", "edit", "id", "--body-file", path, "--write"]);
+    assert!(String::from_utf8_lossy(&long.stderr).contains("16000"));
+}

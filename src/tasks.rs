@@ -1,5 +1,6 @@
 //! Typed commands use the same authenticated endpoint catalog as wh api.
 pub mod actions;
+mod body;
 mod filters;
 mod pulls;
 mod repos;
@@ -476,8 +477,8 @@ pub enum Pr {
         pull: Pull,
         #[arg(short = 't', long)]
         title: Option<String>,
-        #[arg(short = 'b', long)]
-        body: Option<String>,
+        #[command(flatten)]
+        body: body::Body,
     },
     /// Recapture both tips of a same-repository pull request.
     Refresh(Pull),
@@ -494,8 +495,8 @@ pub enum Pr {
         base: Option<String>,
         #[arg(short = 't', long)]
         title: String,
-        #[arg(short = 'b', long, default_value = "")]
-        body: String,
+        #[command(flatten)]
+        body: body::Body,
         #[arg(long)]
         draft: bool,
         #[arg(long)]
@@ -504,12 +505,15 @@ pub enum Pr {
     Review {
         #[command(flatten)]
         pull: Pull,
-        #[arg(short = 'b', long, default_value = "")]
-        body: String,
-        #[arg(long, conflicts_with = "request_changes")]
+        #[command(flatten)]
+        body: body::Body,
+        #[arg(short='a',long,conflicts_with_all=["request_changes","comment"])]
         approve: bool,
-        #[arg(long)]
+        #[arg(short = 'r', long, conflicts_with = "comment")]
         request_changes: bool,
+        /// Leave a comment without approving or requesting changes.
+        #[arg(short = 'c', long)]
+        comment: bool,
     },
     Merge {
         #[command(flatten)]
@@ -522,8 +526,8 @@ pub enum Pr {
     Comment {
         #[command(flatten)]
         pull: Pull,
-        #[arg(short = 'b', long)]
-        body: String,
+        #[command(flatten)]
+        body: body::Body,
     },
     Close(Pull),
     Reopen(Pull),
@@ -560,9 +564,10 @@ impl Pr {
             } => target.diff(name_only, path),
             Self::Refresh(pull) => pull.mutate(json!({"kind":"refresh"})),
             Self::Edit { pull, title, body } => {
+                let body = body.pull(pull.write)?;
                 ensure!(
                     title.is_some() || body.is_some(),
-                    "supply --title or --body"
+                    "supply --title, --body or --body-file"
                 );
                 let mut input = json!({"kind":"update"});
                 if let Some(title) = title {
@@ -584,7 +589,7 @@ impl Pr {
                 draft,
                 write: w,
             } => {
-                required(w)?;
+                let body = body.pull(w)?.unwrap_or_default();
                 let id = repository(repo)?;
                 let (head, base) = match (head, base) {
                     (Some(h), Some(b)) => (h, b),
@@ -604,7 +609,13 @@ impl Pr {
                 body,
                 approve,
                 request_changes,
+                comment,
             } => {
+                let body = body.pull(pull.write)?.unwrap_or_default();
+                ensure!(
+                    !comment || !body.trim().is_empty(),
+                    "provide a review comment"
+                );
                 let decision = if approve {
                     "Approve"
                 } else if request_changes {
@@ -619,7 +630,13 @@ impl Pr {
                 method,
                 message,
             } => pull.mutate(json!({"kind":"merge","method":method,"message":message})),
-            Self::Comment { pull, body } => pull.mutate(json!({"kind":"comment","body":body})),
+            Self::Comment { pull, body } => {
+                let body = body
+                    .pull(pull.write)?
+                    .context("provide --body or --body-file")?;
+                ensure!(!body.trim().is_empty(), "empty comment");
+                pull.mutate(json!({"kind":"comment","body":body}))
+            }
             Self::Close(p) => p.mutate(json!({"kind":"close"})),
             Self::Reopen(p) => p.mutate(json!({"kind":"reopen"})),
             Self::Ready { pull, undo } => {
@@ -699,8 +716,8 @@ pub enum Issue {
         change: IssueChange,
         #[arg(short = 't', long)]
         title: Option<String>,
-        #[arg(short = 'b', long)]
-        body: Option<String>,
+        #[command(flatten)]
+        body: body::Body,
         #[arg(long, value_delimiter = ',')]
         add_label: Vec<String>,
         #[arg(long, value_delimiter = ',')]
@@ -715,8 +732,8 @@ pub enum Issue {
         subject: Subject,
         #[arg(short = 't', long)]
         title: String,
-        #[arg(short = 'b', long)]
-        body: String,
+        #[command(flatten)]
+        body: body::Body,
         #[arg(short = 'l', long, value_delimiter = ',')]
         label: Vec<String>,
         #[arg(long, requires = "project")]
@@ -728,8 +745,8 @@ pub enum Issue {
     },
     Comment {
         issue: String,
-        #[arg(short = 'b', long)]
-        body: String,
+        #[command(flatten)]
+        body: body::Body,
         #[arg(long)]
         write: bool,
     },
@@ -746,6 +763,7 @@ impl Issue {
                 add_label,
                 remove_label,
             } => {
+                let body = body.issue(change.write)?;
                 let mut changes = json!({});
                 if let Some(title) = title {
                     changes["title"] = json!(title);
@@ -768,7 +786,7 @@ impl Issue {
                 project,
                 write: w,
             } => {
-                required(w)?;
+                let body = body.issue(w)?.context("provide --body or --body-file")?;
                 let mut input = subject.input()?;
                 input["title"] = json!(title);
                 input["body"] = json!(body);
@@ -786,7 +804,7 @@ impl Issue {
                 body,
                 write: w,
             } => {
-                required(w)?;
+                let body = body.issue(w)?.context("provide --body or --body-file")?;
                 write(
                     "community.issues.comments.create",
                     json!({"issueId":issue}),
