@@ -173,6 +173,28 @@ impl Bundle {
         xml += "</vm></deployment>";
         Ok(xml)
     }
+    // Bind every staged input before asking the deployer for its approval digest.
+    // Generation 1 is the initial local policy floor. Never infer a newer security
+    // generation from an untrusted Hub version, timestamp or probe result.
+    pub fn locked(&self, xml: &str, rights: &str) -> (String, String) {
+        let mut lock = String::from(r#"<lock version="1">"#);
+        let mut add = |name: &str, bytes: &[u8]| {
+            lock += &format!(
+                r#"<object file="{name}" size="{}" sha256="{}"/>"#,
+                bytes.len(), hash(bytes)
+            );
+        };
+        for (i, bytes) in self.images.iter().enumerate() {
+            add(&format!("{i}.wasm"), bytes);
+        }
+        add("rights.xml", rights.as_bytes());
+        lock += "</lock>";
+        let binding = format!(
+            r#"><lockfile file="deployment.lock" size="{}" sha256="{}" security-generation="1"/>"#,
+            lock.len(), hash(lock.as_bytes())
+        );
+        (xml.replacen('>', &binding, 1), lock)
+    }
     pub fn stage(&self, dir: &Path, xml: &str) -> Result<()> {
         for (i, b) in self.images.iter().enumerate() {
             std::fs::write(dir.join(format!("{i}.wasm")), b)?;
@@ -246,6 +268,20 @@ mod tests {
         assert!(Decisions::review(&b,&h,&[]).is_err());
     }
 
+
+    #[test]
+    fn lock_binds_libraries_and_recommendations() {
+        let mut b = chain();
+        b.images = vec![vec![1], vec![2], vec![3]];
+        let xml = b.plan().unwrap();
+        let (bound, lock) = b.locked(&xml, "allow");
+        assert_eq!(lock.matches("<object ").count(), 4);
+        assert!(bound.contains(&hash(lock.as_bytes())));
+        assert!(lock.contains(&hash(&[3])));
+        assert_ne!(bound, b.locked(&xml, "deny").0);
+        b.images[1][0] = 4;
+        assert_ne!(bound, b.locked(&xml, "allow").0);
+    }
 
     fn chain() -> Bundle {
         let id = new_id().unwrap();

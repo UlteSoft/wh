@@ -133,6 +133,8 @@ pub fn run(
     let cfg=t.supervision()?;
     let decisions=Decisions::review(b,h,&cfg.allowed_wasi_operations)?;
     let xml=b.xml(Some((cfg.uid,cfg.gid)))?;
+    let rights = decisions.xml();
+    let (xml, lock) = b.locked(&xml, &rights);
     let manifest=hash(xml.as_bytes());
     t.check()?;
     // Native approval includes the paths. Use an exclusive, deterministic
@@ -144,7 +146,8 @@ pub fn run(
     let dir = tmp.path();
     std::fs::create_dir(dir.join("bundle"))?;
     b.stage(&dir.join("bundle"), &xml)?;
-    std::fs::write(dir.join("bundle/rights.xml"),decisions.xml())?;
+    std::fs::write(dir.join("bundle/rights.xml"), &rights)?;
+    std::fs::write(dir.join("bundle/deployment.lock"), lock)?;
     std::fs::create_dir(dir.join("scratch"))?;
     std::fs::set_permissions(dir.join("scratch"),std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     let status = command(t, dir, "verify")
