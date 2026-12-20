@@ -409,7 +409,10 @@ pub(super) fn serve(hub: &str, secret: String) -> Result<()> {
         let req = recv(&mut client)?;
         let id = req["id"].as_str().context("missing request ID")?;
         uuid(id)?;
-        if req["kind"] == "logout" {
+        if super::wrong_logout_hub(&mut client, &req, hub)? {
+            continue;
+        }
+        if matches!(req["kind"].as_str(), Some("logout" | "logout_at")) {
             drop(git);
             drop(bound);
             send(

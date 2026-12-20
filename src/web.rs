@@ -241,15 +241,15 @@ pub fn auth(cmd: Auth) -> Result<()> {
                 agent::credentials::idle()?;
                 return accounts::remove(profile.as_deref(), hostname.as_deref());
             }
-            if let Some(expected) = hostname {
-                let status = exchange(json!({"kind":"status"}))?;
-                ensure!(
-                    status["hub"] == expected || status["body"]["hub"] == expected,
-                    "connected to a different Hub"
-                );
-            }
             if web {
-                json!({"kind":"signout","write":true})
+                let mut msg = json!({"kind":"signout","write":true});
+                if let Some(hub) = hostname {
+                    msg["hub"] = json!(hub);
+                }
+                msg
+            } else if let Some(hub) = hostname {
+                // An older agent must not silently ignore a scoped logout.
+                json!({"kind":"logout_at","hub":hub})
             } else {
                 json!({"kind":"logout"})
             }

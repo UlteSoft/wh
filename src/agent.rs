@@ -293,9 +293,20 @@ fn accept_client(
     );
     Ok((ws, who.into()))
 }
+// Local logout must also work while a token is revoked or the Hub is offline.
+fn wrong_logout_hub(client: &mut UnixStream, req: &Value, hub: &str) -> Result<bool> {
+    if req["kind"] == "logout_at" && req["hub"] != hub {
+        send(
+            client,
+            &json!({"id":req["id"],"status":400,"error":"connected to a different Hub"}),
+        )?;
+        return Ok(true);
+    }
+    Ok(false)
+}
 // A second command cannot queue a write to run under a later account.
 // Logout is also available during pairing and while a dialog is open.
-fn interrupted(bound: &Bound) -> Result<bool> {
+fn interrupted(bound: &Bound, hub: &str) -> Result<bool> {
     let mut stream = match bound.listener.accept() {
         Ok((s, _)) => s,
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
@@ -306,7 +317,10 @@ fn interrupted(bound: &Bound) -> Result<bool> {
     let req = recv(&mut stream)?;
     let id = req["id"].as_str().context("invalid request ID")?;
     uuid(id)?;
-    if req["kind"] == "logout" {
+    if wrong_logout_hub(&mut stream, &req, hub)? {
+        return Ok(false);
+    }
+    if matches!(req["kind"].as_str(), Some("logout" | "logout_at")) {
         send(
             &mut stream,
             &json!({"id":id,"status":200,"body":{"connected":false}}),
@@ -331,7 +345,7 @@ fn pair(
     let end = Instant::now() + PAIR;
     let mut failures = 0;
     while Instant::now() < end && failures < 5 {
-        ensure!(!interrupted(bound)?, "pairing cancelled");
+        ensure!(!interrupted(bound, hub)?, "pairing cancelled");
         match listener.accept() {
             Ok((tcp, _)) => {
                 tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -373,7 +387,10 @@ fn serve_client(
     let req = recv(&mut client)?;
     let id = req["id"].as_str().context("invalid request ID")?;
     uuid(id)?;
-    if req["kind"] == "logout" {
+    if wrong_logout_hub(&mut client, &req, hub)? {
+        return Ok(true);
+    }
+    if matches!(req["kind"].as_str(), Some("logout" | "logout_at")) {
         send(
             &mut client,
             &json!({"id":id,"status":200,"body":{"connected":false}}),
@@ -400,7 +417,7 @@ fn serve_client(
     client.set_nonblocking(true)?;
     ws.get_mut().set_nonblocking(true)?;
     loop {
-        if Instant::now() >= deadline || interrupted(bound)? {
+        if Instant::now() >= deadline || interrupted(bound, hub)? {
             return Ok(false);
         }
         match client.read(&mut [0u8; 1]) {

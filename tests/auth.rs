@@ -77,9 +77,16 @@ fn can_cancel_pending_browser_pairing() {
     let read = cli(&tmp).arg("whoami").output().unwrap();
     assert!(!read.status.success());
     assert!(String::from_utf8_lossy(&read.stderr).contains("409"));
+    let wrong = cli(&tmp)
+        .args(["auth", "logout", "--hostname", "other.example"])
+        .output()
+        .unwrap();
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("different Hub"));
+    assert!(path.exists());
     assert!(
         cli(&tmp)
-            .args(["auth", "logout"])
+            .args(["auth", "logout", "--hostname", "hub.example"])
             .output()
             .unwrap()
             .status
