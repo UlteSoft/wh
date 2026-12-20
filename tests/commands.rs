@@ -272,3 +272,19 @@ fn body_sources_are_exclusive_and_checked_before_writes() {
     let long = invoke(&h, &["issue", "edit", "id", "--body-file", path, "--write"]);
     assert!(String::from_utf8_lossy(&long.stderr).contains("16000"));
 }
+
+#[test]
+fn page_options_reject_conflicts_and_invalid_targets_before_login() {
+    let h = tempfile::tempdir().unwrap();
+    for args in [
+        &["pr", "view", "5", "--print-url", "--web"][..],
+        &["browse", "--settings", "--issues"],
+        &["browse", "0"],
+        &["workflow", "view", "checks", "--yaml", "--web"],
+        &["run", "view", "id", "--print-url", "--log"],
+    ] {
+        assert_eq!(invoke(&h, args).status.code(), Some(2), "{args:?}");
+    }
+    let invalid = invoke(&h, &["browse", "--commit", "../bad"]);
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("full lowercase commit ID"));
+}

@@ -216,7 +216,7 @@ pub fn open_url(url: &str) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
-        .context("open the printed URL or use --device")?;
+        .context("could not start the browser, open the printed URL manually")?;
     Ok(())
 }
 #[derive(Args)]
@@ -232,13 +232,8 @@ pub enum Tools {
     /// Manage trusted local extensions.
     #[command(subcommand)]
     Extension(crate::extensions::Extension),
-    /// Open this repository in your browser.
-    Browse {
-        #[arg(short = 'R', long)]
-        repo: Option<String>,
-        #[arg(long)]
-        print: bool,
-    },
+    /// Open the Hub page for a repository, pull request or commit.
+    Browse(tasks::links::Browse),
     /// Manage your SSH public keys with a paired browser.
     #[command(subcommand)]
     SshKey(tasks::actions::SshKey),
@@ -289,7 +284,7 @@ pub enum Tools {
 pub fn dispatch(cmd: Tools) -> Result<()> {
     use Tools::*;
     match cmd {
-        Browse { repo, print } => tasks::actions::browse(repo, print),
+        Browse(options) => options.run(),
         SshKey(c) => c.run(),
         Secret(c) => c.run(),
         Extension(c) => c.run(),

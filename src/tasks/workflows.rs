@@ -4,12 +4,14 @@ use std::io::{self, IsTerminal, Write};
 
 #[derive(Args)]
 pub struct View {
+    #[command(flatten)]
+    page: links::Page,
     id: String,
     #[arg(long)]
     project: Option<String>,
     #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
     revision: Option<u64>,
-    #[arg(short = 'y', long, conflicts_with_all=["json","table","jq","template"])]
+    #[arg(short = 'y', long, conflicts_with_all=["json","table","jq","template","web","print_url"])]
     yaml: bool,
 }
 impl View {
@@ -30,6 +32,9 @@ impl View {
                 && self.revision.is_none_or(|r| result["revision"] == r),
             "workflow revision or project changed"
         );
+        if self.page.requested() {
+            return self.page.workflow(&result);
+        }
         if !self.yaml {
             return web::output(json!({"body":result}), None);
         }
@@ -71,9 +76,11 @@ impl Toggle {
 
 #[derive(Args)]
 pub struct RunView {
+    #[command(flatten)]
+    page: links::Page,
     id: String,
     /// Fetch the logs of this run.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all=["web","print_url"])]
     log: bool,
     #[arg(long, requires = "log")]
     step: Option<String>,
@@ -91,7 +98,9 @@ impl RunView {
             .as_str()
             .context("missing run state")?
             .to_owned();
-        if self.log {
+        if self.page.requested() {
+            self.page.run(&run)?;
+        } else if self.log {
             let mut query = json!({"offset":0,"limit":100});
             if let Some(step) = self.step {
                 query["stepId"] = json!(step);

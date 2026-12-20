@@ -17,7 +17,7 @@ pub struct Fork {
     write: bool,
 }
 
-fn metadata(name: String) -> Result<Value> {
+pub(super) fn metadata(name: String) -> Result<Value> {
     repo_name(&name)?;
     let meta = get("repositories.get", json!({"repositoryId":name}), json!({}))?;
     ensure!(

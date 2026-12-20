@@ -98,6 +98,12 @@ wh completion bash
 
 在 Linux 上用 `wh auth setup-git` 为令牌账号启用临时只读代理，`wh auth setup-git --write` 允许同一系统用户的进程请求推送。必须给令牌授予仓库查询、快照和版本包读取权限，推送还需提交选项、分片上传、文件登记和仓库提交权限。用 `wh repo clone robot-nav program` 克隆。代理在 `wh auth logout` 后停止，已保存的账号可另行删除。
 
+### 打开网页
+
+`wh browse 7 -R robot-nav` 打开指定仓库的 PR。`--issues`、`--pulls`、`--branches`、`--tags`、`--settings` 和 `--commits` 分别打开对应列表或设置页，`--commit` 指定完整的小写提交标识，`--actions` 打开项目运行列表。纯终端可加 `-n`、`--print` 或 `--no-browser` 只输出网址。
+
+`wh repo view`、`wh pr view`、`wh issue view`、`wh workflow view` 和 `wh run view` 支持 `--web`（`-w`）打开网页，也支持 `--print-url` 输出网址。例如 `wh pr view 7 --print-url`。工作流链接会保留查询到的修订号。浏览器需要登录有访问权限的账号。
+
 ### 筛选列表
 
 - `wh pr list --state open --base main --author @me` 列出自己提交到 main 的未关闭 PR，含草稿和合并中的请求。`--draft` 只看草稿，`--head` 指定源分支。`--search` 在标题、分支和提交标识中查找文本。

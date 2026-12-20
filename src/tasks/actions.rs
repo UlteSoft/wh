@@ -3,27 +3,6 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{IsTerminal, Read};
 
-pub fn browse(repo_id: Option<String>, print: bool) -> Result<()> {
-    let hub = origin()?;
-    let id = repo(repo_id)?;
-    let meta = get("repositories.get", json!({"repositoryId":id}), json!({}))?;
-    ensure!(
-        meta["id"] == id || meta["urlId"] == id,
-        "unexpected repository"
-    );
-    let mut url = hub;
-    for (part, key) in [("w", "workspaceId"), ("p", "projectId"), ("repos", "id")] {
-        let value = meta[key].as_str().context("missing repository metadata")?;
-        uuid(value)?;
-        url.push_str(&format!("/{part}/{value}"))
-    }
-    println!("{url}");
-    if !print {
-        crate::cli::open_url(&url)?
-    }
-    Ok(())
-}
-
 #[derive(Subcommand)]
 pub enum SshKey {
     List(Listing),

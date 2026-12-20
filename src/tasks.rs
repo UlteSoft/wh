@@ -2,6 +2,7 @@
 pub mod actions;
 mod body;
 mod filters;
+pub mod links;
 mod pulls;
 mod repos;
 mod workflows;
@@ -236,6 +237,8 @@ pub enum Repo {
         list: Listing,
     },
     View {
+        #[command(flatten)]
+        page: links::Page,
         repository: Option<String>,
     },
     Create {
@@ -283,7 +286,8 @@ impl Repo {
                 json!({"projectId":project(p)?}),
                 json!({}),
             ),
-            Self::View { repository } => show(
+            Self::View { repository, page } if page.requested() => page.repo(repository, None),
+            Self::View { repository, .. } => show(
                 "repositories.get",
                 json!({"repositoryId":repo(repository)?}),
                 json!({}),
@@ -446,7 +450,9 @@ pub enum Pr {
     View {
         #[command(flatten)]
         target: pulls::Target,
-        #[arg(short = 'c', long)]
+        #[command(flatten)]
+        page: links::Page,
+        #[arg(short='c',long,conflicts_with_all=["web","print_url"])]
         comments: bool,
     },
     /// Show reported checks for the current head and base. Pending exits with 8.
@@ -549,7 +555,10 @@ impl Pr {
                 repo,
             } => actions::checkout(repo, number, directory),
             Self::List(list) => list.run(),
-            Self::View { target, comments } => target.view(comments),
+            Self::View { target, page, .. } if page.requested() => target.link(page),
+            Self::View {
+                target, comments, ..
+            } => target.view(comments),
             Self::Checks {
                 target,
                 watch,
@@ -725,6 +734,8 @@ pub enum Issue {
     },
     List(filters::Issues),
     View {
+        #[command(flatten)]
+        page: links::Page,
         issue: String,
     },
     Create {
@@ -774,7 +785,8 @@ impl Issue {
                 change.update(changes, add_label, remove_label)
             }
             Self::List(list) => list.run(),
-            Self::View { issue } => {
+            Self::View { issue, page } if page.requested() => page.issue(&issue),
+            Self::View { issue, .. } => {
                 show("community.issues.get", json!({"issueId":issue}), json!({}))
             }
             Self::Create {

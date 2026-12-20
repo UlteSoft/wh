@@ -154,6 +154,9 @@ fn changes(before: &BTreeMap<String, Value>, after: &BTreeMap<String, Value>) ->
 }
 
 impl Target {
+    pub(super) fn link(self, page: links::Page) -> Result<()> {
+        page.repo(self.repo, Some(self.number))
+    }
     fn load(self) -> Result<(String, Value)> {
         let id = repository(self.repo)?;
         let pr = current(&id, self.number)?;
