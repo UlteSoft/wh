@@ -88,11 +88,42 @@ fn confirm(value: &str) -> Result<()> {
     );
     Ok(())
 }
+// Hide input *before* displaying either prompt. A paste or a very fast
+// terminal can otherwise be echoed while the password reader opens /dev/tty.
+struct PrivatePrompt {
+    tty: File,
+    original: rustix::termios::Termios,
+}
+impl PrivatePrompt {
+    fn start() -> Result<Self> {
+        use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+        let tty = File::options().read(true).write(true).open("/dev/tty")?;
+        let original = tcgetattr(&tty)?;
+        let guard = Self { tty, original };
+        let mut hidden = guard.original.clone();
+        let echo = LocalModes::ECHO | LocalModes::ECHONL;
+        hidden.local_modes.remove(echo);
+        tcsetattr(&guard.tty, OptionalActions::Flush, &hidden)?;
+        ensure!(
+            !tcgetattr(&guard.tty)?.local_modes.intersects(echo),
+            "cannot hide terminal input"
+        );
+        Ok(guard)
+    }
+}
+impl Drop for PrivatePrompt {
+    fn drop(&mut self) {
+        use rustix::termios::{OptionalActions, tcsetattr};
+        let _ = tcsetattr(&self.tty, OptionalActions::Flush, &self.original);
+    }
+}
+
 fn password(new: bool) -> Result<Zeroizing<String>> {
     ensure!(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         "interactive terminal required"
     );
+    let _prompt = PrivatePrompt::start()?;
     let p = Zeroizing::new(rpassword::prompt_password(if new {
         "New local signing passphrase (at least 14 characters, never reuse your Hub password): "
     } else {

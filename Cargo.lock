@@ -1445,6 +1445,7 @@ dependencies = [
  "getrandom 0.3.4",
  "ring",
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
