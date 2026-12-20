@@ -58,7 +58,37 @@ Linux 的 `--web` 连接同机浏览器，`--no-open` 只打印同机配对地�
 
 macOS 13 及以上与 Windows x86_64 支持令牌、设备授权和 API 命令。`--web` 在这些系统上打开设备授权页，默认保存在钥匙串或由 Windows 当前用户保护的凭据文件中。浏览器逐次确认、本机签署、部署和 wasm-git HTTPS 代理仅在 Linux 上提供。
 
-在 Linux 上用 `wh auth setup-git` 为令牌账号启用临时只读代理，`wh auth setup-git --write` 允许同一系统用户的进程请求推送。必须给令牌授予仓库查询、快照和版本包读取权限，推送还需提交选项、分片上传、文件登记和仓库提交权限。代理在 `wh auth logout` 后停止，已保存的账号可另行删除。
+## 常用命令
+
+~~~sh
+wh config set project "$PROJECT_ID"
+wh repo list --paginate --json id,name --table
+wh repo set-default robot-nav
+wh pr list
+wh issue list
+wh workflow list
+wh run watch "$RUN_ID"
+wh release list
+wh search robot
+wh status
+wh alias set repos repo list
+wh repos --jq '.items[].name'
+wh completion bash
+~~~
+
+`WH_ORGANIZATION`、`WH_WORKSPACE`、`WH_PROJECT` 和 `WH_REPO` 可覆盖默认配置。没有默认仓库时，从当前目录的 wasm-git 远端读取与登录站点相同的 origin。`wh api` 支持 `-f params.repositoryId=robot-nav`、`-F query.limit=20` 和 `--paginate`。`--jq` 调用本机 jq。退出码 0 表示成功，1 表示操作失败，2 表示命令语法错误，4 表示需要登录。补全支持 bash、zsh、fish 和 powershell。
+
+修改 Hub 数据需显式传 `--write`。`wh pr review` 和 `wh pr merge` 可加 `--revision` 和 `--head` 检查预期版本。`wh workflow run` 需要 `--version-id` 和 `--revision`。重跑仿真时用 `--scenario` 提供原场景选择文件。`wh release upload` 在项目中登记文件，发布仍需完成 Hub 发布准入流程。`wh release download` 验证文件长度、分段范围和完整摘要后写入新文件。
+
+令牌只能调用获准的操作。Issue 还需要 `repositories.get` 或 `resources.get` 核对主题归属。`wh status` 需要 `notifications.inbox.list`。公开搜索和公开目录使用匿名请求。组织目录、私有搜索、网页确认和二次验证使用浏览器配对。
+
+`wh browse --print` 显示当前仓库的网址，省略 `--print` 会打开浏览器。`wh repo sync` 仅快进同步，`wh pr checkout 12 ./review-12` 将指定 PR 的提交导入新目录。创建 PR 时可仅给出 `--source-branch` 和 `--base-branch`，客户端从同一代分支引用中解析两个提交。`wh release pr` 管理发布版本的协作请求，`wh release create` 创建版本草稿。使用 `wh release download --resume` 可在同一账号配置目录中保留未完成的分段，成功后删除缓存。
+
+`wh workflow run --name` 按唯一名称选择已启用工作流最近的有效修订。`wh run watch` 输出日志并在运行未成功时返回非零状态。`wh secret set` 使用终端隐藏输入或标准输入，工作空间变更需先完成 `wh auth reauth --scope workspace-governance --id "$WORKSPACE_ID"`。`wh ssh-key add key.pub --title laptop --write` 只接收公钥。保留浏览器授权页以确认写入。
+
+`--template '{{.name}}'` 逐行格式化记录，支持嵌套字段。`wh extension install NAME FILE --sha256 DIGEST` 将已核对摘要的本地程序安装到个人配置目录。扩展有当前用户的权限，务必确认来源。用 `wh extension list` 检查，`wh extension exec NAME` 显式运行，`wh extension remove NAME` 移除。
+
+在 Linux 上用 `wh auth setup-git` 为令牌账号启用临时只读代理，`wh auth setup-git --write` 允许同一系统用户的进程请求推送。必须给令牌授予仓库查询、快照和版本包读取权限，推送还需提交选项、分片上传、文件登记和仓库提交权限。用 `wh repo clone robot-nav program` 克隆。代理在 `wh auth logout` 后停止，已保存的账号可另行删除。
 
 ## 通过网页登录
 

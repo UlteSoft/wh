@@ -134,6 +134,19 @@ pub fn request(message: Value) -> Result<Value> {
     }
     local_request(message)
 }
+pub fn ensure_git() -> Result<()> {
+    if running()? {
+        let status = local_request(json!({"kind":"status"}))?;
+        if status["body"]["repositoryHttps"] == 1 {
+            ensure!(
+                std::env::var_os("WH_TOKEN").is_none(),
+                "unset WH_TOKEN to use the running provider"
+            );
+            return Ok(());
+        }
+    }
+    setup_git(false)
+}
 pub fn setup_git(write: bool) -> Result<()> {
     if !running()? {
         let session = match token::environment()? {

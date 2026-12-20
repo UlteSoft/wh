@@ -7,6 +7,7 @@ mod bundle;
 mod cli;
 #[cfg(target_os = "linux")]
 mod deploy;
+mod extensions;
 #[cfg(target_os = "linux")]
 mod journal;
 #[cfg(target_os = "linux")]
@@ -21,7 +22,7 @@ mod schema;
 mod signing;
 #[cfg(target_os = "linux")]
 mod target;
-#[cfg(target_os = "linux")]
+mod tasks;
 mod transfers;
 mod web;
 #[cfg(not(target_os = "linux"))]

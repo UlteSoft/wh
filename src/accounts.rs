@@ -398,3 +398,19 @@ pub fn configure(alias: bool, op: &str, name: Option<String>, values: Vec<String
         Ok(())
     })
 }
+
+pub fn directory(name: &str) -> Result<PathBuf> {
+    let base = root().context("set WH_CONFIG_DIR")?;
+    let dir = base.join(name);
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&base)?;
+    private(&base)?;
+    builder.create(&dir)?;
+    private(&dir)?;
+    Ok(dir)
+}

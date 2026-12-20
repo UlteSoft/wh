@@ -1,5 +1,5 @@
 //! Shared CLI presentation. Aliases are argument vectors, never shell scripts.
-use crate::accounts;
+use crate::{accounts, tasks};
 use anyhow::{Context, Result, ensure};
 use clap::{Args, CommandFactory, Subcommand};
 use serde_json::{Map, Value};
@@ -16,6 +16,9 @@ pub struct Format {
     /// Apply a local jq filter to the result.
     #[arg(long, global = true, conflicts_with = "table")]
     jq: Option<String>,
+    /// Format each record with {{.field}} or {{.nested.field}} substitutions.
+    #[arg(long,global=true,conflicts_with_all=["jq","table"])]
+    template: Option<String>,
     /// Display records as a tab-separated table.
     #[arg(long, global = true)]
     table: bool,
@@ -48,6 +51,32 @@ fn select(v: &Value, fields: &str) -> Result<Value> {
         item => pick(item),
     }
 }
+fn render(row: &Value, mut pattern: &str) -> Result<String> {
+    let mut result = String::new();
+    while let Some((literal, tail)) = pattern.split_once("{{") {
+        result.push_str(literal);
+        let (path, rest) = tail
+            .split_once("}}")
+            .context("unterminated template field")?;
+        let mut value = row;
+        for field in path
+            .trim()
+            .strip_prefix('.')
+            .context("use {{.field}}")?
+            .split('.')
+        {
+            value = value.get(field).context("unknown template field")?;
+        }
+        if let Some(v) = value.as_str() {
+            result.push_str(v)
+        } else {
+            result.push_str(&value.to_string())
+        }
+        pattern = rest;
+    }
+    result.push_str(pattern);
+    Ok(result)
+}
 pub fn format(value: &Value) -> Result<String> {
     let default = Format::default();
     let options = FORMAT.get().unwrap_or(&default);
@@ -75,6 +104,16 @@ pub fn format(value: &Value) -> Result<String> {
         return Ok(String::from_utf8(out.stdout)?
             .trim_end_matches('\n')
             .to_owned());
+    }
+    if let Some(t) = &options.template {
+        return match records(v) {
+            Value::Array(rows) => Ok(rows
+                .iter()
+                .map(|row| render(row, t))
+                .collect::<Result<Vec<_>>>()?
+                .join("\n")),
+            row => render(row, t),
+        };
     }
     if options.table {
         let rows = match records(v) {
@@ -174,6 +213,53 @@ pub struct Config {
 }
 #[derive(Subcommand)]
 pub enum Tools {
+    /// Manage trusted local extensions.
+    #[command(subcommand)]
+    Extension(crate::extensions::Extension),
+    /// Open this repository in your browser.
+    Browse {
+        #[arg(short = 'R', long)]
+        repo: Option<String>,
+        #[arg(long)]
+        print: bool,
+    },
+    /// Manage your SSH public keys with a paired browser.
+    #[command(subcommand)]
+    SshKey(tasks::actions::SshKey),
+    /// Manage workflow secrets. Changes need workspace reauthentication.
+    #[command(subcommand)]
+    Secret(tasks::actions::Secret),
+    /// Manage project repositories and the default repository.
+    #[command(subcommand)]
+    Repo(tasks::Repo),
+    /// Manage pull requests.
+    #[command(subcommand)]
+    Pr(tasks::Pr),
+    /// Manage repository or resource issues.
+    #[command(subcommand)]
+    Issue(tasks::Issue),
+    /// Inspect or trigger a workflow.
+    #[command(subcommand)]
+    Workflow(tasks::Workflow),
+    /// Inspect, follow or repeat a workflow run.
+    #[command(subcommand)]
+    Run(tasks::Run),
+    /// Inspect releases, download verified bytes or stage an upload.
+    #[command(subcommand)]
+    Release(tasks::Release),
+    /// List organizations.
+    #[command(subcommand)]
+    Org(tasks::Org),
+    /// List workspaces.
+    #[command(subcommand)]
+    Workspace(tasks::Workspace),
+    /// List projects.
+    #[command(subcommand)]
+    Project(tasks::Project),
+    /// Search Hub.
+    Search(tasks::Search),
+    /// Show unread notifications.
+    Status(tasks::Listing),
     /// Manage default hub, organization, workspace, project and repo.
     Config(Config),
     /// Manage command aliases (argument vectors).
@@ -187,6 +273,21 @@ pub enum Tools {
 pub fn dispatch(cmd: Tools) -> Result<()> {
     use Tools::*;
     match cmd {
+        Browse { repo, print } => tasks::actions::browse(repo, print),
+        SshKey(c) => c.run(),
+        Secret(c) => c.run(),
+        Extension(c) => c.run(),
+        Repo(c) => c.run(),
+        Pr(c) => c.run(),
+        Issue(c) => c.run(),
+        Workflow(c) => c.run(),
+        Run(c) => c.run(),
+        Release(c) => c.run(),
+        Org(c) => c.run(),
+        Workspace(c) => c.run(),
+        Project(c) => c.run(),
+        Search(c) => c.run(),
+        Status(c) => c.status(),
         Config(c) => accounts::configure(false, &c.action, c.name, c.values),
         Alias(c) => accounts::configure(true, &c.action, c.name, c.values),
         Completion { shell } => {

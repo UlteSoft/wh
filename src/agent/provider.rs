@@ -192,49 +192,8 @@ fn execute(session: &Session, hub: &str, write: bool, req: &Value) -> Result<Val
     if op == "advertise" || commit.is_null() {
         return Ok(reply);
     }
-    let mut bytes = Vec::new();
-    let mut size = None;
-    let mut digest = Value::Null;
-    loop {
-        let mut q = json!({"commit":commit,"offset":bytes.len()});
-        if size.is_some() {
-            q["expected"] = digest.clone()
-        }
-        let chunk = read("repositories.program-bundle.get", params.clone(), q)?;
-        let n = chunk["size"].as_u64().context("missing bundle length")?;
-        ensure!(
-            n <= MAX as u64
-                && size.is_none_or(|s| s == n && digest == chunk["sha256"])
-                && chunk["offset"] == bytes.len()
-                && chunk["repositoryId"] == id
-                && &chunk["commit"] == commit,
-            "bundle changed or exceeds 32 MiB"
-        );
-        for key in [
-            "source_region",
-            "storage_region",
-            "execution_region",
-            "delivery_destination",
-        ] {
-            ensure!(chunk[key] == meta[key], "unexpected region")
-        }
-        size = Some(n);
-        digest = chunk["sha256"].clone();
-        let data = STANDARD.decode(
-            chunk["contentBase64"]
-                .as_str()
-                .context("missing bundle data")?,
-        )?;
-        ensure!(
-            !data.is_empty() && bytes.len() + data.len() <= n as usize,
-            "invalid bundle length"
-        );
-        bytes.extend_from_slice(&data);
-        if bytes.len() == n as usize {
-            break;
-        }
-    }
-    ensure!(hash(&bytes) == digest, "bundle digest mismatch");
+    let bytes = transfers::bundle(&meta, commit, read)?;
+    let digest = json!(hash(&bytes));
     reply["body"]["sha256"] = digest;
     reply["binary"] = json!(STANDARD.encode(bytes));
     Ok(reply)
