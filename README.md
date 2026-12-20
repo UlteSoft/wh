@@ -102,6 +102,12 @@ wh completion bash
 
 `wh pr edit 7 --title "Navigation" --write` 只改标题。`wh pr ready 7 --undo --write` 转回草稿。`wh pr refresh 7 --revision 19 --write` 刷新同仓库的源和目标提交，变更后须重新审查。跨仓库刷新请在网页核对分享范围。
 
+### 管理仓库
+
+`wh repo set-default --view` 查看默认仓库，`--unset` 清除配置。`wh repo fork robot-nav --project "$PROJECT_ID" --name trial --write` 从同一代引用派生仓库，`--generation` 可指定核对过的来源。`wh repo rename Navigation -R robot-nav --write` 使用仓库元数据修订号。`wh repo archive robot-nav --write` 使用托管修订号。可传 `--revision` 校验预期修订号。删除还必须通过 `--confirm` 指明完整仓库 UUID。
+
+操作显示 `pending` 时，使用 `wh repo operation "$OPERATION_ID" --watch` 跟踪已有操作。终止状态和归档结果以持有仓库的服务返回为准。
+
 ## 通过网页登录
 
 需要支持 wh 配对的 ROS Hub 网页版、同一台 Linux 电脑上的浏览器和有效的 HTTPS 站点。下方域名替换为实际 Hub 地址，只填协议、主机和可选端口。

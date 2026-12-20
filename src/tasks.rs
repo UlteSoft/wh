@@ -1,6 +1,7 @@
 //! Typed commands use the same authenticated endpoint catalog as wh api.
 pub mod actions;
 mod pulls;
+mod repos;
 use crate::{
     accounts, agent,
     schema::{read, uuid},
@@ -241,8 +242,29 @@ pub enum Repo {
         #[arg(long)]
         write: bool,
     },
+    /// Fork a verified generation of an existing repository.
+    Fork(repos::Fork),
+    /// Change the display name using the current metadata revision.
+    Rename(repos::Rename),
+    /// Archive a named repository.
+    Archive(repos::Management),
+    /// Delete a repository. Requires both --write and the full repository UUID.
+    Delete {
+        #[command(flatten)]
+        management: repos::Management,
+        #[arg(long, value_name = "UUID")]
+        confirm: String,
+    },
+    /// Inspect or wait for a previously submitted repository operation.
+    Operation(repos::Operation),
+    /// Save, inspect or clear the configured default repository.
     SetDefault {
-        repository: String,
+        #[arg(required_unless_present_any=["view","unset"])]
+        repository: Option<String>,
+        #[arg(short='v',long,conflicts_with_all=["repository","unset"])]
+        view: bool,
+        #[arg(long, conflicts_with = "repository")]
+        unset: bool,
     },
     #[cfg(target_os = "linux")]
     Clone {
@@ -263,10 +285,26 @@ impl Repo {
                 json!({"repositoryId":repo(repository)?}),
                 json!({}),
             ),
-            Self::SetDefault { repository } => {
-                repo_name(&repository)?;
-                accounts::configure(false, "set", Some("repo".into()), vec![repository])
+            Self::SetDefault { view: true, .. } => {
+                println!("{}", repo(None)?);
+                Ok(())
             }
+            Self::SetDefault { unset: true, .. } => {
+                accounts::configure(false, "unset", Some("repo".into()), vec![])
+            }
+            Self::SetDefault { repository, .. } => {
+                let name = repository.context("provide a repository")?;
+                repo_name(&name)?;
+                accounts::configure(false, "set", Some("repo".into()), vec![name])
+            }
+            Self::Fork(fork) => fork.run(),
+            Self::Rename(rename) => rename.run(),
+            Self::Archive(management) => management.run(None),
+            Self::Delete {
+                management,
+                confirm,
+            } => management.run(Some(confirm)),
+            Self::Operation(operation) => operation.run(),
             Self::Create {
                 project: p,
                 name,

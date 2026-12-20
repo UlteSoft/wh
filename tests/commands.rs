@@ -81,6 +81,10 @@ fn writes_and_ambiguous_login_fail_before_network_access() {
     for args in [
         &["pr", "review", "1", "--approve"][..],
         &["repo", "create", "test"],
+        &["repo", "fork", "test"],
+        &["repo", "rename", "new"],
+        &["repo", "archive", "test"],
+        &["repo", "delete", "test", "--confirm", "bad"],
         &["run", "rerun", "bad"],
         &["issue", "comment", "bad", "--body", "text"],
         &["issue", "edit", "bad", "--add-label", "bug"],
@@ -137,5 +141,31 @@ fn extension_requires_a_matching_digest_and_an_explicit_invocation() {
         invoke(&home, &["extension", "remove", "print"])
             .status
             .success()
+    );
+}
+
+#[test]
+fn inspect_and_clear_default_repo_and_require_delete_confirmation() {
+    let h = tempfile::tempdir().unwrap();
+    assert!(
+        invoke(&h, &["repo", "set-default", "navigation"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        invoke(&h, &["repo", "set-default", "--view"]).stdout,
+        b"navigation\n"
+    );
+    assert!(
+        invoke(&h, &["repo", "set-default", "--unset"])
+            .status
+            .success()
+    );
+    assert!(!invoke(&h, &["config", "get", "repo"]).status.success());
+    assert_eq!(
+        invoke(&h, &["repo", "delete", "test", "--write"])
+            .status
+            .code(),
+        Some(2)
     );
 }
