@@ -1,10 +1,12 @@
-//! A short-lived, local transport. The signed-in Hub page owns all HTTP credentials.
+//! Short-lived local sessions. Browser credentials stay on the Hub page.
+//! A token session keeps its scoped credential in agent memory only.
+mod token;
 use crate::schema::{hash, new_id, uuid};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
@@ -88,6 +90,11 @@ impl Bound {
         })
     }
 }
+impl Bound {
+    fn token_listener(&self) -> &UnixListener {
+        &self.listener
+    }
+}
 fn recv(s: &mut UnixStream) -> Result<Value> {
     let mut len = [0; 4];
     s.read_exact(&mut len)?;
@@ -105,15 +112,19 @@ fn send(s: &mut UnixStream, data: &Value) -> Result<()> {
     Ok(())
 }
 pub fn request(mut message: Value) -> Result<Value> {
-    let mut s = UnixStream::connect(local_path()?)
-        .context("no browser connection; run wh auth login --hub https://your-hub")?;
+    if let Some(session) = token::environment()? {
+        return session.request(&message);
+    }
+    let mut s = UnixStream::connect(local_path()?).context(
+        "no browser connection or token session; run wh auth login --hub https://your-hub",
+    )?;
     s.set_read_timeout(Some(COMMAND + Duration::from_secs(15)))?;
     s.set_write_timeout(Some(Duration::from_secs(10)))?;
     let id = new_id()?;
     message["id"] = json!(id);
     send(&mut s, &message)?;
     let reply = recv(&mut s)
-        .context("browser disconnected; check the operation in ROS Hub before retrying a write")?;
+        .context("wh disconnected; check the operation in ROS Hub before retrying a write")?;
     ensure!(reply["id"] == id, "invalid response ID");
     Ok(reply)
 }
@@ -309,7 +320,14 @@ fn serve_client(
         return Ok(true);
     }
     let deadline = end.min(Instant::now() + COMMAND);
-    send_ws(ws, req.clone())?;
+    if req["kind"] == "whoami" {
+        send_ws(
+            ws,
+            json!({"id":id,"kind":"call","operation":"identity.self","input":{}}),
+        )?;
+    } else {
+        send_ws(ws, req.clone())?;
+    }
     // Cancel outstanding consent on terminal exit or explicit logout.
     client.set_nonblocking(true)?;
     ws.get_mut().set_nonblocking(true)?;
@@ -401,48 +419,96 @@ fn serve(hub: &str, open: bool) -> Result<()> {
     println!("Open {url}\nPairing code: {code}");
     io::stdout().flush()?;
     if open {
-        let _ = Command::new("xdg-open")
+        let browser = std::env::var_os("WH_BROWSER").unwrap_or_else(|| "xdg-open".into());
+        match Command::new(browser)
             .arg(&url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn();
+            .spawn()
+        {
+            Ok(mut child) => {
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(_) => println!(
+                "Could not start a browser. Open the URL on this computer or use --with-token."
+            ),
+        }
     }
     let (ws, who) = pair(&bound, listener, hub, &code)?;
     run(bound, ws, hub, &who)
 }
-pub fn login(hub: &str, no_open: bool, foreground: bool) -> Result<()> {
+pub fn login(
+    hub: &str,
+    web: bool,
+    with_token: bool,
+    no_open: bool,
+    foreground: bool,
+) -> Result<()> {
     safe_origin(hub)?;
+    if let Some(session) = token::environment()? {
+        ensure!(
+            !web && !with_token && !no_open && !foreground,
+            "unset WH_TOKEN to start another login"
+        );
+        session.verify(hub)?;
+        return Ok(());
+    }
+    let desktop = ["DISPLAY", "WAYLAND_DISPLAY", "WH_BROWSER"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
+    let token_login = with_token || (!web && !no_open && !desktop);
+    let secret = if token_login {
+        ensure!(
+            with_token || io::stdin().is_terminal(),
+            "no display; use --with-token < token-file, set WH_HUB and WH_TOKEN, or use --web for browser pairing"
+        );
+        Some(token::read_token(hub)?)
+    } else {
+        None
+    };
     if foreground {
-        return serve(hub, !no_open);
+        return match secret {
+            Some(secret) => token::serve(hub, secret),
+            None => serve(hub, !no_open),
+        };
     }
     let mut broker = Command::new(std::env::current_exe()?);
     broker.args(["auth", "login", "--foreground", "--hub", hub]);
-    if no_open {
-        broker.arg("--no-open");
+    if token_login {
+        broker.arg("--with-token").stdin(Stdio::piped());
+    } else {
+        broker
+            .arg(if no_open { "--no-open" } else { "--web" })
+            .stdin(Stdio::null());
     }
     let mut child = broker
         .process_group(0)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
+    if let Some(secret) = secret {
+        child.stdin.take().unwrap().write_all(secret.as_bytes())?;
+    }
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    for i in 0..3 {
+    loop {
         let mut line = String::new();
         if output.read_line(&mut line)? == 0 {
-            let _ = child.wait();
-            bail!(
-                "connection failed or already open; check wh auth status or retry with --foreground"
-            );
+            let result = child.wait_with_output()?;
+            let reason = String::from_utf8_lossy(&result.stderr);
+            if !reason.is_empty() {
+                bail!("login failed: {}", reason.trim());
+            }
+            bail!("login failed; check wh auth status or retry with --foreground");
         }
-        if i < 2 {
-            eprint!("{line}");
-        } else {
+        if line.starts_with("Connected to ") {
             print!("{line}");
+            return Ok(());
         }
+        eprint!("{line}");
     }
-    Ok(())
 }
 
 #[cfg(test)]

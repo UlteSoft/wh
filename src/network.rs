@@ -14,7 +14,7 @@ use ureq::{
 use url::Url;
 
 const CHUNK: usize = 8 * 1024 * 1024;
-fn agent(ca: Option<&Path>) -> Result<Agent> {
+pub(crate) fn agent(ca: Option<&Path>) -> Result<Agent> {
     let mut cfg = Agent::config_builder()
         .https_only(true)
         .max_redirects(0)

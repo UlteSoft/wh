@@ -8,7 +8,7 @@ use tempfile::TempDir;
 
 fn cli(dir: &TempDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_wh"));
-    cmd.env("WH_RUNTIME_DIR", dir.path());
+    cmd.env_clear().env("WH_RUNTIME_DIR", dir.path());
     cmd
 }
 fn private() -> TempDir {
@@ -87,4 +87,95 @@ fn can_cancel_pending_browser_pairing() {
     );
     assert!(!agent.wait().unwrap().success());
     assert!(!path.exists());
+}
+
+#[test]
+fn headless_login_requires_explicit_stdin_and_keeps_secrets_out_of_errors() {
+    let tmp = private();
+    let login = ["auth", "login", "--hub", "https://hub.example"];
+    let result = cli(&tmp).args(login).output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--with-token"));
+    for conflict in ["--web", "--no-open"] {
+        let result = cli(&tmp)
+            .args(login)
+            .args(["--with-token", conflict])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+    }
+    for token in [
+        "private-value",
+        "wrt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
+        let result = cli(&tmp)
+            .env("WH_TOKEN", token)
+            .env("WH_HUB", "https://hub.example")
+            .args(login)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains(token));
+    }
+    let token = "p".repeat(43);
+    let result = cli(&tmp)
+        .env("WH_TOKEN", &token)
+        .env("WH_HUB", "https://other.example")
+        .args(login)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("differs from WH_HUB"));
+    assert!(!tmp.path().join("client.sock").exists());
+}
+
+#[test]
+fn default_desktop_and_explicit_web_launch_the_pairing_url() {
+    use std::time::Duration;
+    for desktop in [true, false] {
+        let tmp = private();
+        let opener = tmp.path().join("xdg-open");
+        fs::write(
+            &opener,
+            "#!/bin/sh\nprintf '%s' \"$1\" > \"$WH_RUNTIME_DIR/opened\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut login = cli(&tmp);
+        login.env("PATH", tmp.path()).args([
+            "auth",
+            "login",
+            "--foreground",
+            "--hub",
+            "https://hub.example",
+        ]);
+        if desktop {
+            login.env("DISPLAY", ":1");
+        } else {
+            login.arg("-w");
+        }
+        let mut agent = login
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(agent.stdout.take().unwrap()).lines();
+        let url = lines.next().unwrap().unwrap();
+        let code = lines.next().unwrap().unwrap();
+        let path = tmp.path().join("opened");
+        for _ in 0..100 {
+            if fs::read_to_string(&path).is_ok_and(|v| !v.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let out = cli(&tmp).args(["auth", "logout"]).output().unwrap();
+        assert!(out.status.success());
+        assert!(!agent.wait().unwrap().success());
+        let opened = fs::read_to_string(path).unwrap();
+        assert!(opened.starts_with("https://hub.example/auth/login#wh="));
+        assert_eq!(url, format!("Open {opened}"));
+        assert!(!opened.contains(code.strip_prefix("Pairing code: ").unwrap()));
+    }
 }

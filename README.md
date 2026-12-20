@@ -1,6 +1,6 @@
 # wh
 
-ROS Hub 的 Rust 命令行客户端。通过网页登录，按账号权限查询和管理资源。下载指定版本的 Wasm ROS 应用，检查主模块和预加载库，调用本地 WROS 工具链验证签名，在用户确认后运行一次，并向 Hub 发送带签名的执行回执。
+ROS Hub 的 Rust 命令行客户端。通过浏览器或个人访问令牌登录，按账号权限查询和管理资源。下载指定版本的 Wasm ROS 应用，检查主模块和预加载库，调用本地 WROS 工具链验证签名，在用户确认后运行一次，并向 Hub 发送带签名的执行回执。
 
 当前版本面向 Linux。发布包包含 `wh` 和本文档。部署还需要本机已配置的 `wros-deployer`、`uwvm2-ros`、`wasm-cosign`、相应策略和 Hub 注册目标。
 
@@ -23,12 +23,31 @@ cargo build --release --locked
 ./target/release/wh --help
 ```
 
+## 纯命令行登录
+
+在「个人访问凭据」的「访问令牌」页创建有期限的个人令牌，限定工作空间、项目和操作，例如 `repositories.get`。仅使用为当前 HTTPS 站点签发的令牌。终端没有图形显示时，`wh auth login --hub https://hub.example.org` 会提示隐藏输入。也可以直接从标准输入读取：
+
+```sh
+wh auth login --hub https://hub.example.org --with-token < /secure/path/hub.token
+wh auth status
+wh whoami
+wh api list
+wh api describe repositories.get
+printf '%s\n' '{"params":{"repositoryId":"robot-nav"}}' | wh api repositories.get --input -
+wh auth logout
+```
+
+- 输入只包含个人令牌。不要把密码、Cookie 或 `Bearer` 前缀放进去。文件应仅本人可读。私有 CA 用 `WH_CA_FILE` 指向可信 PEM 文件。
+- 登录和后续命令通过 HTTPS 核验令牌。令牌只在本机代理内存中保留，最长 1 小时，空闲 15 分钟断开。过期或被撤销的令牌无法继续使用。退出只断开本机连接，在网页撤销可停用令牌。
+- `wh whoami` 显示主体 ID、令牌范围和有效期。`wh api list` 列出与授权范围匹配的操作，实际资源权限仍由 Hub 核对。修改需加 `--write`。网页确认和二次验证仍需浏览器配对。
+- 脚本可由密钥管理工具注入 `WH_TOKEN` 并设置 `WH_HUB=https://hub.example.org`，直接运行 `wh auth status`、`wh whoami` 或 `wh api`。环境变量优先，不启动代理。结束时用 `unset WH_TOKEN`。项目服务账号的 `tokenFile` 仍按目标配置使用。
+
 ## 通过网页登录
 
 需要支持 wh 配对的 ROS Hub 网页版、同一台 Linux 电脑上的浏览器和有效的 HTTPS 站点。下方域名替换为实际 Hub 地址，只填协议、主机和可选端口。
 
 ```sh
-wh auth login --hub https://hub.example.org
+wh auth login --hub https://hub.example.org --web
 wh auth status
 wh whoami
 wh api list
@@ -37,7 +56,7 @@ wh api describe identity.organizations.list
 printf '%s\n' '{"query":{"limit":10}}' | wh api identity.organizations.list --input -
 ```
 
-1. 在浏览器确认站点与账号，按网站原有流程登录。仅在自己发起连接时输入终端里的 12 位配对码。配对码 5 分钟内有效。加 `--no-open` 手动打开链接，加 `--foreground` 让连接进程留在当前终端。
+1. 桌面环境默认打开浏览器，也可用 `--web`（`-w`）明确指定。默认使用 `xdg-open`，可用 `WH_BROWSER` 指定浏览器可执行文件。在浏览器确认站点与账号，按网站原有流程登录。仅在自己发起连接时输入终端里的 12 位配对码。配对码 5 分钟内有效。加 `--no-open` 手动打开链接，加 `--foreground` 让连接进程留在当前终端。
 2. 默认允许读取该账号能访问的数据，包括私有项目。勾选「允许请求写入」后仍需在网站逐笔确认。请保留授权页和它打开的本机连接窗口。连接持续至多 1 小时，空闲 15 分钟断开。
 3. 当前浏览器持有登录凭据。wh 只通过本机回环地址配对，随后使用私有目录内的 Unix 套接字。请仅在可信的本机用户环境中授权，同一系统用户运行的其他程序也能向套接字提出请求。不要共享授权链接、配对码、终端记录或私有响应文件。
 

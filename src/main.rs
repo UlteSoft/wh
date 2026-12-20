@@ -28,10 +28,10 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
-    /// Authorize, inspect or disconnect a browser session.
+    /// Sign in with a browser or personal access token, check status or sign out.
     #[command(subcommand)]
     Auth(web::Auth),
-    /// List, describe and call registered ROS Hub browser operations.
+    /// List, describe and call registered ROS Hub operations.
     Api(web::Api),
     /// Show your ROS Hub identity.
     Whoami,

@@ -1,4 +1,4 @@
-//! User commands mediated by an explicitly paired browser.
+//! User commands authenticated by browser pairing or a scoped Hub token.
 use crate::{
     agent,
     schema::{read, uuid},
@@ -15,19 +15,29 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Auth {
-    /// Pair a browser tab with the local wh process. Never paste a password here.
+    /// Sign in using a browser or a ROS Hub personal access token.
+    ///
+    /// Without a display, an interactive terminal prompts for a hidden token.
+    /// For automation, set WH_HUB and WH_TOKEN for each command instead.
+    /// Use WH_CA_FILE for a private HTTPS certificate authority.
     Login {
         /// HTTPS origin of your ROS Hub, without a trailing slash.
         #[arg(long)]
         hub: String,
-        /// Print the pairing URL without launching the default browser.
+        /// Open a browser and display the pairing code.
+        #[arg(short = 'w', long, conflicts_with_all = ["with_token", "no_open"])]
+        web: bool,
+        /// Read a personal access token from standard input. No browser required.
+        #[arg(long, conflicts_with = "no_open")]
+        with_token: bool,
+        /// Print the pairing URL for a browser on this machine without launching it.
         #[arg(long)]
         no_open: bool,
         /// Keep the agent in this terminal until disconnected.
         #[arg(long)]
         foreground: bool,
     },
-    /// Check the active browser account and permissions.
+    /// Verify the current account and permissions.
     Status,
     /// Disconnect this computer's wh agent without logging out of the website.
     Logout {
@@ -74,9 +84,11 @@ pub fn auth(cmd: Auth) -> Result<()> {
     let req = match cmd {
         Auth::Login {
             hub,
+            web,
+            with_token,
             no_open,
             foreground,
-        } => return agent::login(&hub, no_open, foreground),
+        } => return agent::login(&hub, web, with_token, no_open, foreground),
         Auth::Logout { web: false } => json!({"kind":"logout"}),
         Auth::Logout { web: true } => json!({"kind":"signout","write":true}),
         Auth::Status => json!({"kind":"status"}),
@@ -99,7 +111,7 @@ pub struct Api {
     /// Save a result to a new private file. Required for binary results.
     #[arg(long, short)]
     output: Option<PathBuf>,
-    /// Request a change. The signed-in user must also confirm on the website.
+    /// Request a change. Browser sessions also require approval on the website.
     #[arg(long)]
     write: bool,
 }
@@ -157,16 +169,13 @@ pub fn api(cmd: Api) -> Result<()> {
     output(exchange(req)?, cmd.output)
 }
 pub fn whoami() -> Result<()> {
-    output(
-        exchange(json!({"kind":"call","operation":"identity.self","input":{}}))?,
-        None,
-    )
+    output(exchange(json!({"kind":"whoami"}))?, None)
 }
 pub fn exchange(req: Value) -> Result<Value> {
     if req["kind"] == "reauth" {
         eprintln!("Approve in ROS Hub, then follow the verification link in the approval tab.");
     } else if req["write"] == true {
-        eprintln!("Review the request in the ROS Hub approval tab.");
+        eprintln!("If paired with a browser, review the request in the ROS Hub approval tab.");
     }
     let reply = agent::request(req)?;
     if reply.get("error").is_some() || !matches!(reply["status"].as_u64(), Some(200..=299)) {
