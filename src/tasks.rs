@@ -2,6 +2,7 @@
 pub mod actions;
 mod pulls;
 mod repos;
+mod workflows;
 use crate::{
     accounts, agent,
     schema::{read, uuid},
@@ -819,11 +820,20 @@ pub enum Workflow {
         #[command(flatten)]
         list: Listing,
     },
-    View {
+    /// Read one workflow revision, optionally returning only its YAML.
+    View(workflows::View),
+    /// List the saved revisions of a workflow.
+    Revisions {
         id: String,
         #[arg(long)]
         project: Option<String>,
+        #[command(flatten)]
+        list: Listing,
     },
+    /// Enable a workflow at the reviewed revision.
+    Enable(workflows::Toggle),
+    /// Disable a workflow at the reviewed revision.
+    Disable(workflows::Toggle),
     /// Pin a resource version and revision, verifying the snapshot before starting.
     Run {
         #[arg(long)]
@@ -897,11 +907,18 @@ impl Workflow {
                 json!({"projectId":project(p)?}),
                 json!({}),
             ),
-            Self::View { id, project: p } => show(
-                "execution.workflows.get",
+            Self::View(view) => view.run(),
+            Self::Revisions {
+                id,
+                project: p,
+                list,
+            } => list.list(
+                "execution.workflows.revisions",
                 json!({"projectId":project(p)?,"workflowId":id}),
                 json!({}),
             ),
+            Self::Enable(change) => change.run(true),
+            Self::Disable(change) => change.run(false),
             Self::Run {
                 project: p,
                 version_id,
@@ -940,9 +957,8 @@ pub enum Run {
         #[command(flatten)]
         list: Listing,
     },
-    View {
-        id: String,
-    },
+    /// Show run details or retrieve the available log across all pages.
+    View(workflows::RunView),
     Watch {
         id: String,
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u64).range(1..=300))]
@@ -982,11 +998,7 @@ impl Run {
                 json!({"projectId":project(p)?}),
                 json!({}),
             ),
-            Self::View { id } => show(
-                "execution.workflow-runs.get",
-                json!({"runId":id}),
-                json!({}),
-            ),
+            Self::View(view) => view.run(),
             Self::Watch { id, interval } => {
                 let r = run_info(&id)?;
                 let params = json!({"runId":id,"projectId":r["projectId"]});

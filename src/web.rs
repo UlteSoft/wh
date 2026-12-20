@@ -316,6 +316,60 @@ pub fn api(cmd: Api) -> Result<()> {
     };
     output(pages(req, cmd.paginate)?, cmd.output)
 }
+// A filtered log page may be empty even when there is more to read. The
+// continuation points to the next entry itself, not to the last one returned.
+#[derive(Default)]
+struct LogPages {
+    partial: bool,
+    truncated: bool,
+    bytes: usize,
+}
+impl LogPages {
+    fn check(&mut self, input: &Value, page: &mut Value) -> Result<()> {
+        let params = &input["params"];
+        ensure!(
+            page["projectId"].is_string()
+                && page["runId"].is_string()
+                && page["projectId"] == params["projectId"]
+                && page["runId"] == params["runId"],
+            "log scope changed"
+        );
+        let query = &input["query"];
+        let start = query["offset"].as_u64().unwrap_or(0);
+        let mut lower = start;
+        for item in page["items"].as_array().context("missing log entries")? {
+            let pos = item["offset"].as_u64().context("missing log offset")?;
+            ensure!(
+                pos >= lower && (query["stepId"].is_null() || item["stepId"] == query["stepId"]),
+                "unexpected log entry"
+            );
+            lower = pos.checked_add(1).context("invalid log offset")?;
+            self.bytes += item["text"].as_str().context("missing log text")?.len();
+            ensure!(
+                self.bytes <= 32 * 1024 * 1024,
+                "log exceeds 32 MiB, narrow the filter"
+            );
+        }
+        if !page["nextOffset"].is_null() {
+            ensure!(
+                page["nextOffset"]
+                    .as_u64()
+                    .is_some_and(|n| n > start && n >= lower),
+                "invalid log continuation"
+            );
+        }
+        match page["availability"].as_str() {
+            Some("partial") => self.partial = true,
+            Some("available") if self.partial => page["availability"] = json!("partial"),
+            Some("available") => (),
+            Some("unavailable") => anyhow::bail!("run logs unavailable"),
+            _ => anyhow::bail!("missing log availability"),
+        }
+        self.truncated |= page["truncated"] == true;
+        page["truncated"] = json!(self.truncated);
+        Ok(())
+    }
+}
 pub fn pages(mut request: Value, paginate: bool) -> Result<Value> {
     if !paginate {
         return exchange(request);
@@ -328,16 +382,25 @@ pub fn pages(mut request: Value, paginate: bool) -> Result<Value> {
     ensure!(meta["body"]["method"] == "GET", "pagination requires GET");
     let mut seen = std::collections::HashSet::new();
     let mut items = Vec::new();
+    let mut logs = (request["operation"] == "execution.runs.logs").then(LogPages::default);
     loop {
         let mut response = exchange(request.clone())?;
         let body = &mut response["body"];
+        if let Some(state) = &mut logs {
+            state.check(&request["input"], body)?;
+        }
         let page = body
             .get_mut("items")
             .and_then(Value::as_array_mut)
             .context("expected paginated items")?;
         items.append(page);
         ensure!(items.len() <= 100_000, "pagination exceeds 100000 items");
-        let (key, next) = if body.get("nextCursor").is_some() {
+        let (key, next) = if logs.is_some() {
+            (
+                "offset",
+                body.get("nextOffset").context("missing log continuation")?,
+            )
+        } else if body.get("nextCursor").is_some() {
             ("cursor", &body["nextCursor"])
         } else {
             (

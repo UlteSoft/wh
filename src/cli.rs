@@ -24,6 +24,11 @@ pub struct Format {
     table: bool,
 }
 static FORMAT: OnceLock<Format> = OnceLock::new();
+pub fn formatted() -> bool {
+    FORMAT
+        .get()
+        .is_some_and(|f| f.table || f.json.is_some() || f.jq.is_some() || f.template.is_some())
+}
 pub fn use_format(f: Format) -> Result<()> {
     if let Some(names) = &f.json {
         ensure!(names.split(',').all(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')),"invalid --json field list")

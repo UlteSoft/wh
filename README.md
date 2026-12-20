@@ -108,6 +108,12 @@ wh completion bash
 
 操作显示 `pending` 时，使用 `wh repo operation "$OPERATION_ID" --watch` 跟踪已有操作。终止状态和归档结果以持有仓库的服务返回为准。
 
+### 工作流与运行日志
+
+`wh workflow revisions "$WORKFLOW_ID" --paginate` 列出历史修订。`wh workflow view "$WORKFLOW_ID" --revision 3 --yaml` 输出指定版本的原文。启用或停用前先从 `wh workflow list` 确认当前修订号，再用 `wh workflow enable "$WORKFLOW_ID" --revision 4 --write` 或将 `enable` 换成 `disable`。这些命令使用 `--project` 或已配置的项目。
+
+`wh run view "$RUN_ID" --log` 读取全部可用的日志页，`--step check --search error` 按步骤和内容过滤。默认输出按行转义控制字符，可加 `--json stepId,stream,text` 供脚本处理。日志缺失或被截断时会提示。`--exit-status` 在运行未成功时返回非零状态。
+
 ## 通过网页登录
 
 需要支持 wh 配对的 ROS Hub 网页版、同一台 Linux 电脑上的浏览器和有效的 HTTPS 站点。下方域名替换为实际 Hub 地址，只填协议、主机和可选端口。

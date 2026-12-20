@@ -85,6 +85,8 @@ fn writes_and_ambiguous_login_fail_before_network_access() {
         &["repo", "rename", "new"],
         &["repo", "archive", "test"],
         &["repo", "delete", "test", "--confirm", "bad"],
+        &["workflow", "enable", "checks", "--revision", "1"],
+        &["workflow", "disable", "checks", "--revision", "1"],
         &["run", "rerun", "bad"],
         &["issue", "comment", "bad", "--body", "text"],
         &["issue", "edit", "bad", "--add-label", "bug"],
