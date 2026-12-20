@@ -541,8 +541,67 @@ impl Subject {
         }
     }
 }
+#[derive(Args)]
+pub struct IssueChange {
+    issue: String,
+    /// Require this revision in addition to the revision checked by Hub.
+    #[arg(long)]
+    revision: Option<u64>,
+    #[arg(long)]
+    write: bool,
+}
+impl IssueChange {
+    fn update(self, mut changes: Value, add: Vec<String>, remove: Vec<String>) -> Result<()> {
+        required(self.write)?;
+        uuid(&self.issue)?;
+        let labels_changed = !add.is_empty() || !remove.is_empty();
+        ensure!(
+            labels_changed || changes != json!({}),
+            "provide an issue change"
+        );
+        ensure!(
+            !add.iter().any(|label| remove.contains(label)),
+            "cannot both add and remove a label"
+        );
+        let params = json!({"issueId":self.issue});
+        let current = get("community.issues.get", params.clone(), json!({}))?;
+        ensure!(
+            current["id"] == self.issue && current["revision"].is_u64(),
+            "unexpected issue"
+        );
+        if let Some(revision) = self.revision {
+            ensure!(current["revision"] == revision, "issue revision changed");
+        }
+        changes["expectedRevision"] = current["revision"].clone();
+        if labels_changed {
+            let mut labels: Vec<String> = serde_json::from_value(current["labels"].clone())?;
+            labels.retain(|label| !remove.contains(label));
+            for label in add {
+                if !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+            changes["labels"] = json!(labels);
+        }
+        write("community.issues.update", params, changes)
+    }
+}
 #[derive(Subcommand)]
 pub enum Issue {
+    Close(IssueChange),
+    Reopen(IssueChange),
+    Edit {
+        #[command(flatten)]
+        change: IssueChange,
+        #[arg(short = 't', long)]
+        title: Option<String>,
+        #[arg(short = 'b', long)]
+        body: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        add_label: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        remove_label: Vec<String>,
+    },
     List {
         #[command(flatten)]
         subject: Subject,
@@ -559,6 +618,8 @@ pub enum Issue {
         title: String,
         #[arg(short = 'b', long)]
         body: String,
+        #[arg(short = 'l', long, value_delimiter = ',')]
+        label: Vec<String>,
         #[arg(long, requires = "project")]
         workspace: Option<String>,
         #[arg(long, requires = "workspace")]
@@ -577,6 +638,24 @@ pub enum Issue {
 impl Issue {
     pub fn run(self) -> Result<()> {
         match self {
+            Self::Close(change) => change.update(json!({"status":"closed"}), vec![], vec![]),
+            Self::Reopen(change) => change.update(json!({"status":"open"}), vec![], vec![]),
+            Self::Edit {
+                change,
+                title,
+                body,
+                add_label,
+                remove_label,
+            } => {
+                let mut changes = json!({});
+                if let Some(title) = title {
+                    changes["title"] = json!(title);
+                }
+                if let Some(body) = body {
+                    changes["body"] = json!(body);
+                }
+                change.update(changes, add_label, remove_label)
+            }
             Self::List { subject, list } => {
                 list.list("community.issues.list", json!({}), subject.input()?)
             }
@@ -587,6 +666,7 @@ impl Issue {
                 subject,
                 title,
                 body,
+                label,
                 workspace,
                 project,
                 write: w,
@@ -595,6 +675,9 @@ impl Issue {
                 let mut input = subject.input()?;
                 input["title"] = json!(title);
                 input["body"] = json!(body);
+                if !label.is_empty() {
+                    input["labels"] = json!(label);
+                }
                 if let Some(ws) = workspace {
                     input["workspaceId"] = json!(ws);
                     input["projectId"] = json!(project)

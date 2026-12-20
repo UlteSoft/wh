@@ -80,6 +80,8 @@ wh completion bash
 
 修改 Hub 数据需显式传 `--write`。`wh pr review` 和 `wh pr merge` 可加 `--revision` 和 `--head` 检查预期版本。`wh workflow run` 需要 `--version-id` 和 `--revision`。重跑仿真时用 `--scenario` 提供原场景选择文件。`wh release upload` 在项目中登记文件，发布仍需完成 Hub 发布准入流程。`wh release download` 验证文件长度、分段范围和完整摘要后写入新文件。
 
+用 `wh issue edit "$ISSUE_ID" --add-label bug --remove-label triage --write` 调整标签，`--title` 和 `--body` 可修改标题和正文。用 `wh issue close "$ISSUE_ID" --write` 关闭，`wh issue reopen "$ISSUE_ID" --write` 重新打开。三条命令都先读取 Issue，提交时校验修订号。可加 `--revision` 指定已核对的修订号。遇到冲突先用 `wh issue view "$ISSUE_ID"` 确认最新内容。
+
 令牌只能调用获准的操作。Issue 还需要 `repositories.get` 或 `resources.get` 核对主题归属。`wh status` 需要 `notifications.inbox.list`。公开搜索和公开目录使用匿名请求。组织目录、私有搜索、网页确认和二次验证使用浏览器配对。
 
 `wh browse --print` 显示当前仓库的网址，省略 `--print` 会打开浏览器。`wh repo sync` 仅快进同步，`wh pr checkout 12 ./review-12` 将指定 PR 的提交导入新目录。创建 PR 时可仅给出 `--source-branch` 和 `--base-branch`，客户端从同一代分支引用中解析两个提交。`wh release pr` 管理发布版本的协作请求，`wh release create` 创建版本草稿。使用 `wh release download --resume` 可在同一账号配置目录中保留未完成的分段，成功后删除缓存。

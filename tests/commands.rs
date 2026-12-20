@@ -83,6 +83,9 @@ fn writes_and_ambiguous_login_fail_before_network_access() {
         &["repo", "create", "test"],
         &["run", "rerun", "bad"],
         &["issue", "comment", "bad", "--body", "text"],
+        &["issue", "edit", "bad", "--add-label", "bug"],
+        &["issue", "close", "bad"],
+        &["issue", "reopen", "bad"],
     ] {
         let result = invoke(&home, args);
         assert_eq!(result.status.code(), Some(1));
