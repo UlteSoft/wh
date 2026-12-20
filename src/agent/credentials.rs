@@ -10,7 +10,49 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn device(hub: &str, open: bool) -> Result<String> {
+// Only called for user-visible codes. The device secret and token never leave wh.
+pub(super) fn copy_code(code: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "linux")]
+    let helpers: &[(&str, &[&str])] = if env::var_os("WAYLAND_DISPLAY").is_some() {
+        &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    } else {
+        &[
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    };
+    #[cfg(target_os = "macos")]
+    let helpers: &[(&str, &[&str])] = &[("pbcopy", &[])];
+    #[cfg(windows)]
+    let helpers: &[(&str, &[&str])] = &[("clip.exe", &[])];
+    for (program, args) in helpers {
+        let Ok(mut helper) = Command::new(program)
+            .args(*args)
+            .env_remove("WH_TOKEN")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        let sent = helper
+            .stdin
+            .take()
+            .is_some_and(|mut stream| stream.write_all(code.as_bytes()).is_ok());
+        if helper.wait().is_ok_and(|s| s.success()) && sent {
+            return;
+        }
+    }
+    println!("Clipboard unavailable. Enter the printed one-time code manually.");
+}
+fn device(hub: &str, open: bool, clipboard: bool) -> Result<String> {
     let ca = env::var_os("WH_CA_FILE").map(PathBuf::from);
     let agent = crate::network::agent(ca.as_deref())?;
     let post = |action: &str, body: Value| -> Result<Value> {
@@ -48,6 +90,9 @@ fn device(hub: &str, open: bool) -> Result<String> {
         &code[4..8],
         &code[8..]
     );
+    if clipboard {
+        copy_code(code);
+    }
     if open {
         if let Err(e) = crate::cli::open_url(&url) {
             eprintln!("{e}")
@@ -84,6 +129,17 @@ pub(super) fn saved() -> Result<Option<token::Session>> {
         p.principal,
     )?))
 }
+pub fn profile_status(name: &str, expected: Option<&str>) -> Result<Value> {
+    let p = accounts::profile(name)?;
+    ensure!(
+        expected.is_none_or(|h| h == p.hub),
+        "profile belongs to a different Hub"
+    );
+    let session = token::Session::saved(&p.hub, p.secret()?, p.principal)?;
+    let mut status = session.request(&json!({"kind":"status"}))?;
+    status["body"]["profile"] = json!(name);
+    Ok(status)
+}
 pub fn idle() -> Result<()> {
     ensure!(env::var_os("WH_TOKEN").is_none(), "unset WH_TOKEN first");
     #[cfg(target_os = "linux")]
@@ -99,7 +155,7 @@ pub fn refresh(with_token: bool) -> Result<()> {
     let secret = if with_token {
         token::read_token(&p.hub)?
     } else {
-        device(&p.hub, false)?
+        device(&p.hub, false, false)?
     };
     persist(&p.hub, secret, name, p.store(), true)
 }
@@ -113,6 +169,8 @@ fn persist(hub: &str, secret: String, name: String, store: Store, refresh: bool)
 pub fn login(args: crate::web::Login) -> Result<()> {
     let crate::web::Login {
         hub,
+        hostname,
+        clipboard,
         web,
         with_token,
         no_open,
@@ -121,11 +179,12 @@ pub fn login(args: crate::web::Login) -> Result<()> {
         store,
         profile,
     } = args;
-    let hub = accounts::hub(hub)?;
+    let hub = accounts::hub(hub.or(hostname))?;
     safe_origin(&hub)?;
     if env::var_os("WH_TOKEN").is_some() {
         ensure!(
             !remote
+                && !clipboard
                 && store.is_none()
                 && profile.is_none()
                 && !web
@@ -147,10 +206,20 @@ pub fn login(args: crate::web::Login) -> Result<()> {
         .any(|n| env::var_os(n).is_some_and(|v| !v.is_empty()));
     let open =
         web || (!with_token && !no_open && !remote && (desktop || !cfg!(target_os = "linux")));
+    let remote = remote || (clipboard && !open && !no_open);
     #[cfg(target_os = "linux")]
     if !remote && store == Store::Memory {
         ensure!(profile.is_none(), "--profile requires persistent storage");
-        return super::login(&hub, web, with_token, no_open, foreground);
+        let token = if !open && !no_open {
+            ensure!(
+                with_token || io::stdin().is_terminal(),
+                "no display; use --with-token < token-file, WH_HUB and WH_TOKEN, or --device for approval on another device"
+            );
+            Some(token::read_token(&hub)?)
+        } else {
+            None
+        };
+        return super::start(&hub, token, no_open, foreground, clipboard);
     }
     ensure!(!no_open, "use --device for cross-device authorization");
     if store != Store::Memory {
@@ -166,7 +235,7 @@ pub fn login(args: crate::web::Login) -> Result<()> {
         idle()?;
     }
     let secret = if remote || open {
-        device(&hub, open)?
+        device(&hub, open, clipboard)?
     } else {
         ensure!(
             with_token || io::stdin().is_terminal(),
@@ -176,7 +245,7 @@ pub fn login(args: crate::web::Login) -> Result<()> {
     };
     if store == Store::Memory {
         #[cfg(target_os = "linux")]
-        return super::start(&hub, Some(secret), false, foreground);
+        return super::start(&hub, Some(secret), false, foreground, false);
         #[cfg(not(target_os = "linux"))]
         bail!("choose persistent storage or set WH_HUB and WH_TOKEN")
     }

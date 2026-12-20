@@ -23,12 +23,18 @@ pub enum Auth {
     Login(Login),
     /// Verify a session or list local profiles.
     Status {
-        #[arg(long,conflicts_with_all=["require_web","hub","write"])]
+        #[arg(long,conflicts_with_all=["require_web","hub","hostname","write","profile"])]
         all: bool,
         #[arg(long)]
         require_web: bool,
         #[arg(long)]
         hub: Option<String>,
+        /// Match this HTTPS hostname, with an optional port.
+        #[arg(long, conflicts_with="hub", value_parser=hostname)]
+        hostname: Option<String>,
+        /// Verify a saved account without switching the active profile.
+        #[arg(long, conflicts_with_all=["write","require_web"])]
+        profile: Option<String>,
         #[arg(long)]
         write: bool,
     },
@@ -66,6 +72,12 @@ pub struct Login {
     /// Canonical HTTPS origin, defaults to WH_HUB or configured Hub.
     #[arg(long)]
     pub hub: Option<String>,
+    /// Hub hostname with an optional port. Always uses HTTPS.
+    #[arg(long, conflicts_with="hub", value_parser=hostname)]
+    pub hostname: Option<String>,
+    /// Copy only the one-time pairing or device code to the clipboard.
+    #[arg(short = 'c', long, conflicts_with = "with_token")]
+    pub clipboard: bool,
     /// Open the browser for approval.
     #[arg(short='w',long,conflicts_with_all=["with_token","no_open","device"])]
     pub web: bool,
@@ -87,6 +99,18 @@ pub struct Login {
     /// Name a persistent profile. Defaults to system credential storage.
     #[arg(long)]
     pub profile: Option<String>,
+}
+fn hostname(value: &str) -> Result<String, String> {
+    if value.is_empty()
+        || value.contains(['/', '\\', '@', '#', '?'])
+        || value.chars().any(char::is_whitespace)
+    {
+        return Err(
+            "provide just the hostname and optional port, or use --hub for an HTTPS origin".into(),
+        );
+    }
+    let url = url::Url::parse(&format!("https://{value}")).map_err(|_| "invalid hostname")?;
+    Ok(url.origin().ascii_serialization())
 }
 #[derive(ValueEnum, Clone)]
 pub enum Scope {
@@ -129,10 +153,17 @@ pub fn auth(cmd: Auth) -> Result<()> {
         Auth::Status {
             require_web,
             hub,
+            hostname,
+            profile,
             write,
             ..
         } => {
-            let value = exchange(json!({"kind":"status"}))?;
+            let hub = hub.or(hostname);
+            let value = if let Some(name) = profile {
+                agent::credentials::profile_status(&name, hub.as_deref())?
+            } else {
+                exchange(json!({"kind":"status"}))?
+            };
             let b = &value["body"];
             if let Some(expected) = hub {
                 ensure!(

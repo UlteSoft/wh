@@ -179,3 +179,66 @@ fn default_desktop_and_explicit_web_launch_the_pairing_url() {
         assert!(!opened.contains(code.strip_prefix("Pairing code: ").unwrap()));
     }
 }
+
+#[test]
+fn clipboard_is_opt_in_and_receives_only_the_one_time_code() {
+    let tmp = private();
+    let helper = tmp.path().join("xclip");
+    fs::write(&helper, "#!/bin/sh\n/bin/cat > \"$WH_RUNTIME_DIR/clip\"\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut agent = cli(&tmp)
+        .env("PATH", tmp.path())
+        .args([
+            "auth",
+            "login",
+            "--hostname",
+            "Hub.EXAMPLE:8443",
+            "--no-open",
+            "--foreground",
+            "--clipboard",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(agent.stdout.take().unwrap()).lines();
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .unwrap()
+            .starts_with("Open https://hub.example:8443/auth/login#wh=")
+    );
+    let code = lines.next().unwrap().unwrap();
+    let out = cli(&tmp).args(["auth", "logout"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(!agent.wait().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("clip")).unwrap(),
+        code.strip_prefix("Pairing code: ").unwrap()
+    );
+    for arg in [
+        "http://hub.example",
+        "x@y",
+        "localhost/path",
+        "hub.example?test",
+    ] {
+        assert_eq!(
+            cli(&tmp)
+                .args(["auth", "login", "--hostname", arg])
+                .output()
+                .unwrap()
+                .status
+                .code(),
+            Some(2)
+        );
+    }
+    assert_eq!(
+        cli(&tmp)
+            .args(["auth", "login", "--clipboard", "--with-token"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+}

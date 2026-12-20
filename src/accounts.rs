@@ -256,6 +256,11 @@ pub fn available(name: &str) -> Result<()> {
     );
     Ok(())
 }
+pub fn profile(name: &str) -> Result<Profile> {
+    let p = load()?.accounts.remove(name).context("unknown profile")?;
+    uuid(&p.id)?;
+    Ok(p)
+}
 pub fn active() -> Result<Option<(String, Profile)>> {
     let mut cfg = load()?;
     let Some(name) = cfg.active else {

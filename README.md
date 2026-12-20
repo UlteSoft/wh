@@ -44,6 +44,8 @@ wh auth logout
 
 ## 设备授权和账号切换
 
+`--hostname hub.example.org` 可替代 `--hub https://hub.example.org`，支持指定端口。`wh auth login --web --clipboard` 打开授权页并复制一次性配对码。用 `--device --clipboard` 复制跨设备授权码。剪贴板不可用时仍可手动输入。只在信任的本机剪贴板上使用此选项。`wh auth status --profile work` 在线核验指定账号，不切换当前账号。
+
 在没有桌面的终端上执行以下命令。用另一台可信设备访问终端显示的地址，在个人访问凭据页选择「授权另一台设备上的 wh」，输入终端上的设备码，核对工作空间、项目、操作和到期时间并完成二次验证。设备码五分钟内有效，只能领取一次。只批准自己刚发起的登录。
 
 ~~~sh

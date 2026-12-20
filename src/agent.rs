@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
@@ -155,7 +155,7 @@ pub fn setup_git(write: bool) -> Result<()> {
         };
         session.identity()?;
         let (hub, secret) = session.into_parts();
-        start(&hub, Some(secret), false, false)?;
+        start(&hub, Some(secret), false, false, false)?;
     } else {
         ensure!(
             std::env::var_os("WH_TOKEN").is_none(),
@@ -471,7 +471,7 @@ fn run(bound: Bound, mut ws: WebSocket<TcpStream>, hub: &str, principal: &str) -
     let _ = ws.close(None);
     Ok(())
 }
-fn serve(hub: &str, open: bool) -> Result<()> {
+fn serve(hub: &str, open: bool, clipboard: bool) -> Result<()> {
     safe_origin(hub)?;
     let bound = Bound::open()?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -486,6 +486,9 @@ fn serve(hub: &str, open: bool) -> Result<()> {
     let url = format!("{hub}/auth/login#wh={port}.{challenge}");
     println!("Open {url}\nPairing code: {code}");
     io::stdout().flush()?;
+    if clipboard {
+        credentials::copy_code(&code);
+    }
     if open {
         let browser = std::env::var_os("WH_BROWSER").unwrap_or_else(|| "xdg-open".into());
         match Command::new(browser)
@@ -508,48 +511,18 @@ fn serve(hub: &str, open: bool) -> Result<()> {
     let (ws, who) = pair(&bound, listener, hub, &code)?;
     run(bound, ws, hub, &who)
 }
-pub fn login(
-    hub: &str,
-    web: bool,
-    with_token: bool,
-    no_open: bool,
-    foreground: bool,
-) -> Result<()> {
-    safe_origin(hub)?;
-    if let Some(session) = token::environment()? {
-        ensure!(
-            !web && !with_token && !no_open && !foreground,
-            "unset WH_TOKEN to start another login"
-        );
-        session.verify(hub)?;
-        return Ok(());
-    }
-    let desktop = ["DISPLAY", "WAYLAND_DISPLAY", "WH_BROWSER"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
-    let token_login = with_token || (!web && !no_open && !desktop);
-    let secret = if token_login {
-        ensure!(
-            with_token || io::stdin().is_terminal(),
-            "no display; use --with-token < token-file, set WH_HUB and WH_TOKEN, or use --web for browser pairing"
-        );
-        Some(token::read_token(hub)?)
-    } else {
-        None
-    };
-    start(hub, secret, no_open, foreground)
-}
 pub(super) fn start(
     hub: &str,
     secret: Option<String>,
     no_open: bool,
     foreground: bool,
+    clipboard: bool,
 ) -> Result<()> {
     let token_login = secret.is_some();
     if foreground {
         return match secret {
             Some(secret) => token::serve(hub, secret),
-            None => serve(hub, !no_open),
+            None => serve(hub, !no_open, clipboard),
         };
     }
     let mut broker = Command::new(std::env::current_exe()?);
@@ -562,6 +535,9 @@ pub(super) fn start(
         broker
             .arg(if no_open { "--no-open" } else { "--web" })
             .stdin(Stdio::null());
+    }
+    if clipboard {
+        broker.arg("--clipboard");
     }
     let mut child = broker
         .process_group(0)
