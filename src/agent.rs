@@ -3,6 +3,7 @@
 pub mod credentials;
 mod provider;
 mod token;
+use crate::repository;
 use crate::schema::{hash, new_id, uuid};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -32,14 +33,17 @@ const PAIR: Duration = Duration::from_secs(300);
 const SESSION: Duration = Duration::from_secs(3600);
 const IDLE: Duration = Duration::from_secs(900);
 const COMMAND: Duration = Duration::from_secs(300);
-fn directory() -> Result<PathBuf> {
-    let dir = if let Some(p) = std::env::var_os("WH_RUNTIME_DIR") {
+fn directory(https: bool) -> Result<PathBuf> {
+    let dir = if let Some(p) = std::env::var_os("WH_RUNTIME_DIR").filter(|_| !https) {
         PathBuf::from(p)
     } else if let Some(p) = std::env::var_os("XDG_RUNTIME_DIR") {
-        PathBuf::from(p).join("wh")
+        PathBuf::from(p).join(if https { "wasm-git" } else { "wh" })
     } else {
-        PathBuf::from(std::env::var_os("HOME").context("no runtime directory")?)
-            .join(".local/state/wh-agent")
+        PathBuf::from(std::env::var_os("HOME").context("no runtime directory")?).join(if https {
+            ".local/state/wasm-git"
+        } else {
+            ".local/state/wh-agent"
+        })
     };
     ensure!(dir.is_absolute(), "expected an absolute runtime directory");
     fs::DirBuilder::new()
@@ -54,30 +58,29 @@ fn directory() -> Result<PathBuf> {
     Ok(dir)
 }
 fn local_path() -> Result<PathBuf> {
-    Ok(directory()?.join("client.sock"))
+    Ok(directory(false)?.join("client.sock"))
 }
-struct Bound {
+struct Socket {
     listener: UnixListener,
     path: PathBuf,
     _lock: File,
 }
-impl Drop for Bound {
+impl Drop for Socket {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
 }
-impl Bound {
-    fn open() -> Result<Self> {
-        let dir = directory()?;
+impl Socket {
+    fn bind(dir: PathBuf, name: &str, lock_name: &str) -> Result<Self> {
         let lock = File::options()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(dir.join("agent.lock"))?;
+            .open(dir.join(lock_name))?;
         lock.try_lock().context(
             "wh is already connecting or signed in; use wh auth status or wh auth logout",
         )?;
-        let path = dir.join("client.sock");
+        let path = dir.join(name);
         if let Ok(meta) = path.symlink_metadata() {
             ensure!(meta.file_type().is_socket(), "unexpected wh socket file");
             fs::remove_file(&path)?;
@@ -92,9 +95,41 @@ impl Bound {
         })
     }
 }
+struct Bound {
+    client: Socket,
+    https: Option<Socket>,
+}
+impl Bound {
+    fn open() -> Result<Self> {
+        Ok(Self {
+            client: Socket::bind(directory(false)?, "client.sock", "agent.lock")?,
+            https: None,
+        })
+    }
+    fn register(&mut self, origin: &str) -> Result<()> {
+        let name = repository::socket_name(origin);
+        self.https = Some(
+            Socket::bind(directory(true)?, &name, &format!("{name}.lock"))
+                .context("cannot register wasm-git HTTPS access")?,
+        );
+        Ok(())
+    }
+    fn accept(&self) -> io::Result<(UnixStream, bool)> {
+        match self.client.listener.accept() {
+            Ok((client, _)) => Ok((client, false)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                let Some(https) = &self.https else {
+                    return Err(e);
+                };
+                https.listener.accept().map(|(s, _)| (s, true))
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
 impl Bound {
     fn token_listener(&self) -> &UnixListener {
-        &self.listener
+        &self.client.listener
     }
 }
 fn recv(s: &mut UnixStream) -> Result<Value> {
@@ -307,8 +342,8 @@ fn wrong_logout_hub(client: &mut UnixStream, req: &Value, hub: &str) -> Result<b
 // A second command cannot queue a write to run under a later account.
 // Logout is also available during pairing and while a dialog is open.
 fn interrupted(bound: &Bound, hub: &str) -> Result<bool> {
-    let mut stream = match bound.listener.accept() {
-        Ok((s, _)) => s,
+    let (mut stream, https) = match bound.accept() {
+        Ok(pair) => pair,
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
         Err(e) => return Err(e.into()),
     };
@@ -317,10 +352,10 @@ fn interrupted(bound: &Bound, hub: &str) -> Result<bool> {
     let req = recv(&mut stream)?;
     let id = req["id"].as_str().context("invalid request ID")?;
     uuid(id)?;
-    if wrong_logout_hub(&mut stream, &req, hub)? {
+    if !https && wrong_logout_hub(&mut stream, &req, hub)? {
         return Ok(false);
     }
-    if matches!(req["kind"].as_str(), Some("logout" | "logout_at")) {
+    if !https && matches!(req["kind"].as_str(), Some("logout" | "logout_at")) {
         send(
             &mut stream,
             &json!({"id":id,"status":200,"body":{"connected":false}}),
@@ -329,7 +364,7 @@ fn interrupted(bound: &Bound, hub: &str) -> Result<bool> {
     }
     send(
         &mut stream,
-        &json!({"id":id,"status":409,"error":"pairing or another command is pending"}),
+        &json!({"version":1,"id":id,"status":409,"error":"pairing or another command is pending"}),
     )?;
     Ok(false)
 }
@@ -377,6 +412,7 @@ fn send_ws(ws: &mut WebSocket<TcpStream>, v: Value) -> Result<()> {
 fn serve_client(
     bound: &Bound,
     mut client: UnixStream,
+    https: bool,
     ws: &mut WebSocket<TcpStream>,
     hub: &str,
     who: &str,
@@ -385,12 +421,27 @@ fn serve_client(
     client.set_read_timeout(Some(Duration::from_secs(5)))?;
     client.set_write_timeout(Some(Duration::from_secs(10)))?;
     let req = recv(&mut client)?;
+    let req = if https {
+        let id = req["id"].clone();
+        match repository::command(req, hub, who) {
+            Ok(command) => command,
+            Err(e) => {
+                send(
+                    &mut client,
+                    &json!({"version":1,"id":id,"status":400,"error":e.to_string()}),
+                )?;
+                return Ok(true);
+            }
+        }
+    } else {
+        req
+    };
     let id = req["id"].as_str().context("invalid request ID")?;
     uuid(id)?;
-    if wrong_logout_hub(&mut client, &req, hub)? {
+    if !https && wrong_logout_hub(&mut client, &req, hub)? {
         return Ok(true);
     }
-    if matches!(req["kind"].as_str(), Some("logout" | "logout_at")) {
+    if !https && matches!(req["kind"].as_str(), Some("logout" | "logout_at")) {
         send(
             &mut client,
             &json!({"id":id,"status":200,"body":{"connected":false}}),
@@ -450,10 +501,14 @@ fn serve_client(
         result["idleTimeoutSeconds"] = json!(IDLE.as_secs());
     }
     let active = result["disconnect"] != true;
+    if https {
+        result = repository::response(result);
+    }
     send(&mut client, &result)?;
     Ok(active)
 }
-fn run(bound: Bound, mut ws: WebSocket<TcpStream>, hub: &str, principal: &str) -> Result<()> {
+fn run(mut bound: Bound, mut ws: WebSocket<TcpStream>, hub: &str, principal: &str) -> Result<()> {
+    bound.register(hub)?;
     let now = Instant::now();
     let end = now + SESSION;
     let mut last = now;
@@ -466,9 +521,9 @@ fn run(bound: Bound, mut ws: WebSocket<TcpStream>, hub: &str, principal: &str) -
     println!("Connected to {hub} as {principal}");
     io::stdout().flush()?;
     while Instant::now() < end && last.elapsed() < IDLE {
-        match bound.listener.accept() {
-            Ok((client, _)) => {
-                if !serve_client(&bound, client, &mut ws, hub, principal, end)? {
+        match bound.accept() {
+            Ok((client, https)) => {
+                if !serve_client(&bound, client, https, &mut ws, hub, principal, end)? {
                     break;
                 }
                 last = Instant::now();

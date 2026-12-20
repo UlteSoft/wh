@@ -1,6 +1,6 @@
 # wh
 
-ROS Hub 的 Rust 命令行客户端。通过浏览器或个人访问令牌登录，按账号权限查询和管理资源。下载指定版本的 Wasm ROS 应用，检查主模块和预加载库，调用本地 WROS 工具链验证签名，在用户确认后运行一次，并向 Hub 发送带签名的执行回执。
+ROS Hub 的 Rust 命令行客户端。通过浏览器或个人访问令牌登录，为 wasm-git 提供本站的 HTTPS 授权，按账号权限查询和管理资源。下载指定版本的 Wasm ROS 应用，检查主模块和预加载库，调用本地 WROS 工具链验证签名，在用户确认后运行一次，并向 Hub 发送带签名的执行回执。
 
 部署和同机浏览器配对面向 Linux。发布包包含 `wh` 和本文档。部署还需要本机已配置的 `wros-deployer`、`uwvm2-ros`、`wasm-cosign`、相应策略和 Hub 注册目标。
 
@@ -152,6 +152,29 @@ printf '%s\n' '{"query":{"limit":10}}' | wh api identity.organizations.list --in
 1. 桌面环境默认打开浏览器，也可用 `--web`（`-w`）明确指定。默认使用 `xdg-open`，可用 `WH_BROWSER` 指定浏览器可执行文件。在浏览器确认站点与账号，按网站原有流程登录。仅在自己发起连接时输入终端里的 12 位配对码。配对码 5 分钟内有效。加 `--no-open` 手动打开链接，加 `--foreground` 让连接进程留在当前终端。
 2. 默认允许读取该账号能访问的数据，包括私有项目。勾选「允许请求写入」后仍需在网站逐笔确认。请保留授权页和它打开的本机连接窗口。连接持续至多 1 小时，空闲 15 分钟断开。
 3. 当前浏览器持有登录凭据。wh 只通过本机回环地址配对，随后使用私有目录内的 Unix 套接字。请仅在可信的本机用户环境中授权，同一系统用户运行的其他程序也能向套接字提出请求。不要共享授权链接、配对码、终端记录或私有响应文件。
+
+### 登录后用 wasm-git 访问仓库
+
+在 Linux 上安装与站点配套的 wasm-git，替换下面的站点与仓库地址。使用同机浏览器配对时，在登录页勾选「允许请求写入」，并保留授权页。
+
+```sh
+wh auth login --hub https://hub.example.org --web
+wasm-git push . https://hub.example.org/robot-nav
+```
+
+上面的推送适用于本地已有提交且分支与目标默认分支同名的情况。也可以克隆远端仓库，之后在克隆目录创建提交，直接执行 `wasm-git push .`。
+
+```sh
+wasm-git clone https://hub.example.org/robot-nav program
+cd program
+wasm-git fetch .
+```
+
+浏览器配对时会自动为该站点注册本机连接。使用令牌登录后，执行 `wh auth setup-git` 启用只读代理。令牌模式下，推送还需相应的操作权限和 `wh auth setup-git --write`。执行 `wh auth logout` 可断开代理。
+
+使用浏览器配对时，网页保留登录凭据，按仓库权限读取版本，并在每次写入前显示目标和提交供确认。当前支持默认分支、完整历史和最多 32 MiB 的版本包。若收到待处理的操作编号，先在仓库页核对原操作。
+
+用 `wh auth status` 检查配对和写入权限。用 `wasm-git remote . -v` 查看远端，返回 `[]` 时也能用完整地址推送。无需设置 SSH 密钥、HTTP 口令或访问令牌。已显式设置的 `WASM_GIT_REMOTE_TOKEN` 会优先使用独立服务的原生 HTTPS 协议。
 
 ### 调用网页操作
 
