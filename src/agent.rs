@@ -1,8 +1,8 @@
 //! Short-lived local sessions. Browser credentials stay on the Hub page.
 //! A token session keeps its scoped credential in agent memory only.
-mod token;
 pub mod credentials;
 mod provider;
+mod token;
 use crate::schema::{hash, new_id, uuid};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
