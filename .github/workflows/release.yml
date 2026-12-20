@@ -1,0 +1,92 @@
+name: wh five-platform release
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: wh-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, runner: ubuntu-24.04, host: x86_64-unknown-linux-gnu }
+          - { platform: linux-aarch64, runner: ubuntu-24.04-arm, host: aarch64-unknown-linux-gnu }
+          - { platform: macos-x86_64, runner: macos-15-intel, host: x86_64-apple-darwin }
+          - { platform: macos-aarch64, runner: macos-15, host: aarch64-apple-darwin }
+          - { platform: windows-x86_64, runner: windows-2025, host: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and exercise this host
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup update stable --no-self-update
+          rustc +stable -vV | grep -Fx 'host: ${{ matrix.host }}'
+          if [[ "$RUNNER_OS" == Linux ]]; then cargo +stable test --locked; else cargo +stable test --locked --bin wh; fi
+          cargo +stable build --locked --release
+          binary=wh
+          if [[ "$RUNNER_OS" == Windows ]]; then binary=wh.exe; fi
+          version=$(awk -F '"' '/^version = / {print $2;exit}' Cargo.toml)
+          "target/release/$binary" --version | grep -Fx "wh $version"
+          "target/release/$binary" assistant --help
+          mkdir dist
+          cp "target/release/$binary" README.md dist/
+          tar -czf "wh-$version-${{ matrix.platform }}.tgz" -C dist "$binary" README.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wh-${{ matrix.platform }}
+          path: wh-*.tgz
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: wh-*
+          merge-multiple: true
+          path: release
+      - name: Verify archives before publishing a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(awk -F '"' '/^version = / {print $2;exit}' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if git show-ref --verify --quiet "refs/tags/v$version"; then exit 0; fi
+          cd release
+          for platform in linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64 windows-x86_64; do
+            binary=wh
+            if [[ "$platform" == windows-* ]]; then binary=wh.exe; fi
+            file="wh-$version-$platform.tgz"
+            test "$(tar -tzf "$file" | sort)" = "$(printf '%s\n' README.md "$binary" | sort)"
+            tar -xOzf "$file" "$binary" > "$binary"
+            file "$binary"
+          done
+          test "$(ls wh-*.tgz | wc -l)" = 5
+          sha256sum wh-*.tgz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          gh release create "v$version" --target "$GITHUB_SHA" --title "wh v$version" \
+            --notes 'Linux supports reviewed read-only robot_state deployments. macOS and Windows support Hub access and offline assistant commands. See README.md for target prerequisites and signature requirements.' \
+            wh-*.tgz SHA256SUMS
