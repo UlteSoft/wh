@@ -155,7 +155,18 @@ pub fn format(value: &Value) -> Result<String> {
     }
     Ok(serde_json::to_string_pretty(v)?)
 }
+#[derive(Debug)]
+pub struct ChecksPending;
+impl std::fmt::Display for ChecksPending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("checks are pending")
+    }
+}
+impl std::error::Error for ChecksPending {}
 pub fn exit_code(e: &anyhow::Error) -> u8 {
+    if e.is::<ChecksPending>() {
+        return 8;
+    }
     let text = format!("{e:#}");
     if matches!(
         e.downcast_ref::<ureq::Error>(),

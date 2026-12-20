@@ -1,5 +1,6 @@
 //! Typed commands use the same authenticated endpoint catalog as wh api.
 pub mod actions;
+mod pulls;
 use crate::{
     accounts, agent,
     schema::{read, uuid},
@@ -353,25 +354,32 @@ impl Pull {
     fn mutate(self, mut body: Value) -> Result<()> {
         required(self.write)?;
         let id = repository(self.repo)?;
-        let current = get(
-            "repositories.pulls.get",
-            json!({"repositoryId":id,"number":self.number.to_string()}),
-            json!({}),
-        )?;
+        let current = pulls::current(&id, self.number)?;
         let p = &current["item"];
-        ensure!(
-            current["repositoryId"] == id
-                && p["number"] == self.number
-                && p["revision"].is_u64()
-                && p["head"].is_string()
-                && p["base"].is_string(),
-            "unexpected pull request"
-        );
         if let Some(v) = self.revision {
             ensure!(p["revision"] == v, "pull request revision changed")
         }
         if let Some(v) = self.head {
             ensure!(p["head"] == v, "pull request head changed")
+        }
+        if body["kind"] == "refresh" {
+            ensure!(
+                current["source"]["repositoryId"] == id,
+                "refresh shared captures in the Hub after reviewing the target audience"
+            );
+            let (head, base) = actions::branches(
+                &id,
+                p["sourceBranch"]
+                    .as_str()
+                    .context("missing source branch")?,
+                p["baseBranch"].as_str().context("missing base branch")?,
+            )?;
+            ensure!(
+                head != p["head"] || base != p["base"],
+                "pull request is already up to date"
+            );
+            body["newHead"] = json!(head);
+            body["newBase"] = json!(base);
         }
         for k in ["number", "revision", "head", "base"] {
             body[k] = p[k].clone()
@@ -400,10 +408,44 @@ pub enum Pr {
         list: Listing,
     },
     View {
-        number: u64,
-        #[arg(short = 'R', long)]
-        repo: Option<String>,
+        #[command(flatten)]
+        target: pulls::Target,
+        #[arg(short = 'c', long)]
+        comments: bool,
     },
+    /// Show reported checks for the current head and base. Pending exits with 8.
+    Checks {
+        #[command(flatten)]
+        target: pulls::Target,
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, requires = "watch")]
+        fail_fast: bool,
+        #[arg(short='i',long,default_value_t=10,value_parser=clap::value_parser!(u64).range(1..=300))]
+        interval: u64,
+    },
+    /// Compare captured files or request native Wasm analysis of a single path.
+    Diff {
+        #[command(flatten)]
+        target: pulls::Target,
+        #[arg(long, conflicts_with = "path")]
+        name_only: bool,
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Preview the merge and conflicts without changing the pull request.
+    Preview(pulls::Target),
+    /// Edit only the supplied fields.
+    Edit {
+        #[command(flatten)]
+        pull: Pull,
+        #[arg(short = 't', long)]
+        title: Option<String>,
+        #[arg(short = 'b', long)]
+        body: Option<String>,
+    },
+    /// Recapture both tips of a same-repository pull request.
+    Refresh(Pull),
     Create {
         #[arg(short = 'R', long)]
         repo: Option<String>,
@@ -450,7 +492,13 @@ pub enum Pr {
     },
     Close(Pull),
     Reopen(Pull),
-    Ready(Pull),
+    Ready {
+        #[command(flatten)]
+        pull: Pull,
+        /// Convert an open pull request back to a draft.
+        #[arg(long)]
+        undo: bool,
+    },
 }
 impl Pr {
     pub fn run(self) -> Result<()> {
@@ -466,11 +514,34 @@ impl Pr {
                 json!({"repositoryId":repository(repo)?}),
                 json!({}),
             ),
-            Self::View { number, repo } => show(
-                "repositories.pulls.get",
-                json!({"repositoryId":repository(repo)?,"number":number.to_string()}),
-                json!({}),
-            ),
+            Self::View { target, comments } => target.view(comments),
+            Self::Checks {
+                target,
+                watch,
+                interval,
+                fail_fast,
+            } => target.checks(watch, interval, fail_fast),
+            Self::Preview(target) => target.preview(),
+            Self::Diff {
+                target,
+                name_only,
+                path,
+            } => target.diff(name_only, path),
+            Self::Refresh(pull) => pull.mutate(json!({"kind":"refresh"})),
+            Self::Edit { pull, title, body } => {
+                ensure!(
+                    title.is_some() || body.is_some(),
+                    "supply --title or --body"
+                );
+                let mut input = json!({"kind":"update"});
+                if let Some(title) = title {
+                    input["title"] = json!(title);
+                }
+                if let Some(body) = body {
+                    input["body"] = json!(body);
+                }
+                pull.mutate(input)
+            }
             Self::Create {
                 repo,
                 source_branch,
@@ -520,7 +591,9 @@ impl Pr {
             Self::Comment { pull, body } => pull.mutate(json!({"kind":"comment","body":body})),
             Self::Close(p) => p.mutate(json!({"kind":"close"})),
             Self::Reopen(p) => p.mutate(json!({"kind":"reopen"})),
-            Self::Ready(p) => p.mutate(json!({"kind":"ready"})),
+            Self::Ready { pull, undo } => {
+                pull.mutate(json!({"kind":if undo{"draft"}else{"ready"}}))
+            }
         }
     }
 }

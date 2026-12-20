@@ -94,6 +94,14 @@ wh completion bash
 
 在 Linux 上用 `wh auth setup-git` 为令牌账号启用临时只读代理，`wh auth setup-git --write` 允许同一系统用户的进程请求推送。必须给令牌授予仓库查询、快照和版本包读取权限，推送还需提交选项、分片上传、文件登记和仓库提交权限。用 `wh repo clone robot-nav program` 克隆。代理在 `wh auth logout` 后停止，已保存的账号可另行删除。
 
+### 审阅 PR
+
+使用 `wh pr diff 7 -R robot-nav` 比较被审提交的文件，`--name-only` 仅列出路径，`--path nav.wasm` 请求 Hub 对同一路径的两个版本作原生分析。`wh pr view 7 --comments` 包含所有页的评论和审阅意见。`wh pr preview 7` 预览快进条件、目标变化和冲突。
+
+`wh pr checks 7 --watch` 按检查名称汇总当前提交对的最新上报。`--interval 5` 设置轮询秒数，`--fail-fast` 在检查失败时提前退出。单次查询尚在等待时退出码为 8，失败或缺失检查时为 1。结果保留上报者，强制检查与上报者是否可信由服务器在合并时判定。
+
+`wh pr edit 7 --title "Navigation" --write` 只改标题。`wh pr ready 7 --undo --write` 转回草稿。`wh pr refresh 7 --revision 19 --write` 刷新同仓库的源和目标提交，变更后须重新审查。跨仓库刷新请在网页核对分享范围。
+
 ## 通过网页登录
 
 需要支持 wh 配对的 ROS Hub 网页版、同一台 Linux 电脑上的浏览器和有效的 HTTPS 站点。下方域名替换为实际 Hub 地址，只填协议、主机和可选端口。
