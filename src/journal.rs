@@ -54,7 +54,11 @@ pub struct Journal<'a> {
     decisions: &'a crate::permissions::Decisions,
 }
 impl<'a> Journal<'a> {
-    pub fn create(hub: &'a Hub, h: &'a Handoff, decisions:&'a crate::permissions::Decisions) -> Result<Self> {
+    pub fn create(
+        hub: &'a Hub,
+        h: &'a Handoff,
+        decisions: &'a crate::permissions::Decisions,
+    ) -> Result<Self> {
         let key = hub.target.key()?;
         let dir = reserve(&hub.target.state_dir, h)?;
         Ok(Self {
@@ -62,7 +66,8 @@ impl<'a> Journal<'a> {
             hub,
             h,
             key,
-            seq: 0, decisions,
+            seq: 0,
+            decisions,
         })
     }
     pub fn audit(&self) -> PathBuf {
@@ -85,8 +90,13 @@ impl<'a> Journal<'a> {
             } else {
                 "effective"
             };
-            let permissions=if kind=="proposed" { self.decisions.proposed() } else { self.decisions.effective() };
-            event["plan"] = json!({"kind":kind,"compatibility":"compatible","permissions":permissions});
+            let permissions = if kind == "proposed" {
+                self.decisions.proposed()
+            } else {
+                self.decisions.effective()
+            };
+            event["plan"] =
+                json!({"kind":kind,"compatibility":"compatible","permissions":permissions});
         }
         let bytes = serde_json::to_vec(&Envelope::signed(&event, &self.key)?)?;
         save(&self.dir.join(format!("{sequence}.json")), &bytes)?;

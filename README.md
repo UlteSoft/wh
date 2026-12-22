@@ -6,14 +6,14 @@ ROS Hub 的 Rust 命令行客户端。通过浏览器或个人访问令牌登录
 
 ## 安装
 
-Hub 配套版请按页面提供的命令校验并安装。下列 GitHub 下载示例适用于 0.6.0 版本。
+Hub 配套版请按页面提供的命令校验并安装。下列 GitHub 下载示例适用于 0.6.1 版本。
 
-从 [GitHub Releases](https://github.com/UlteSoft/wh/releases/tag/v0.6.0) 下载对应平台的压缩包和 `SHA256SUMS`，在下载目录核对摘要后安装。Linux 和 macOS 提供 x86_64、aarch64 两种架构，Windows 提供 x86_64。Linux x86_64 示例使用以下命令，ARM64 请将文件名中的 `x86_64` 改成 `aarch64`。
+从 [GitHub Releases](https://github.com/UlteSoft/wh/releases/tag/v0.6.1) 下载对应平台的压缩包和 `SHA256SUMS`，在下载目录核对摘要后安装。Linux 和 macOS 提供 x86_64、aarch64 两种架构，Windows 提供 x86_64。Linux x86_64 示例使用以下命令，ARM64 请将文件名中的 `x86_64` 改成 `aarch64`。
 
 ```sh
 (
   set -eu
-  archive=wh-0.6.0-linux-x86_64.tgz
+  archive=wh-0.6.1-linux-x86_64.tgz
   grep -F "  $archive" SHA256SUMS | sha256sum -c -
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
@@ -35,7 +35,7 @@ cargo build --release --locked
 
 ## Hub 自动安装部署助手
 
-Linux 客户端 0.6.0 支持 Hub 的 `--assist` 交接选项。使用 [部署助手 v0.7.0](https://github.com/UlteSoft/wasmros-deploy-assistant/releases/tag/v0.7.0) 的独立可执行文件，目标机需提供 glibc、允许执行的私有临时目录和 cgroup v2。主机配置、受信任的签名工具、监督运行时、密钥和授权策略由目标管理员提供。
+Linux 客户端 0.6.1 支持 Hub 的 `--assist` 交接选项。使用 [部署助手 v0.7.0](https://github.com/UlteSoft/wasmros-deploy-assistant/releases/tag/v0.7.0) 的独立可执行文件，目标机需提供 glibc、允许执行的私有临时目录和 cgroup v2。主机配置、受信任的签名工具、监督运行时、密钥和授权策略由目标管理员提供。
 
 ```sh
 wh assistant --from https://hub.example.org inspect
@@ -267,8 +267,7 @@ wh inspect release.tar
 
 2. 在 ROS Hub 的消费项目中，用公钥、目标 ID 和策略摘要注册并启用目标。保留私钥在本机。不用 `--web` 下载时需要该项目的短期服务账号令牌，操作范围为 `artifacts.package.manifest`、`artifacts.package.range`、`artifacts.package.handoff` 和 `artifacts.package.deployment`。将纯令牌放在 `tokenFile`，不要加 `Bearer` 前缀。
 3. 仅使用自己信任的工具和策略，按下方结构写入 `target.json`。替换所有示例路径、UUID、域名和摘要。摘要为 64 位小写十六进制，只有 `policyDigest` 带 `sha256:` 前缀。若使用内部 CA，将 `caFile` 设为该 CA 的 PEM 绝对路径。
-4. 签名部署前请将示例中的 UID 与 GID 换成目标专用的非零标识，指定已委派的 cgroup v2 目录，核对受信任的运行时签名证书和 ELF 验证器。按需列出允许的 WASI 操作。
-5. 配置、令牌、私钥的权限设为 `0600`，已有的状态目录设为 `0700`。工具文件不能允许组或其他人写入。工作负载账号须可执行运行时并读取其依赖、VM 策略和公开信任根。VM 防回退目录及内部状态文件均由该账号独占。保护配置及其父目录，配置指定了本机执行的程序。
+4. 配置、令牌、私钥的权限设为 `0600`，已有的状态目录设为 `0700`。工具文件不能允许组或其他人写入。工作负载账号须可执行运行时并读取其依赖、VM 策略和公开信任根。VM 防回退目录及内部状态文件均由该账号独占。保护配置及其父目录，配置指定了本机执行的程序。
 
 ```json
 {
@@ -293,18 +292,16 @@ wh inspect release.tar
     "uid": 24101,
     "gid": 24101,
     "cgroupParent": "/sys/fs/cgroup/target/guests",
-    "runtimeElfSigner": {
-      "path": "/opt/wros/policies/runtime.pem",
-      "sha256": "<signer-digest>"
-    },
-    "elfVerifier": {
-      "path": "/opt/wros/bin/uwvm2-ros",
-      "sha256": "<verifier-digest>"
-    },
+    "runtimeElfSigner": { "path": "/opt/wros/policies/runtime.pem", "sha256": "<受信任的运行时签名证书摘要>" },
+    "elfVerifier": { "path": "/opt/wros/bin/uwvm2-ros", "sha256": "<独立核对的 ELF 验证器摘要>" },
     "allowedWasiOperations": []
   }
 }
 ```
+
+`plan` 和 `deploy` 均要求配置 `supervision`。选用目标端保留的非零 UID 和 GID，预先设置受委派的 cgroup v2 目录。运行时 ELF 必须有目标机信任的签名。通过受信任渠道核对程序、验证器、证书和策略的摘要。示例中的 ID 和路径仅用于说明。
+
+`allowedWasiOperations` 是目标机允许的上限。空数组会拒绝调用。仅在批准让出时间片的目标配置中添加 `"sched_yield"`。模块仍须在发布时显式请求该操作，并实际导入对应的 WASI 接口。拒绝调用后程序可能自行退出或触发陷阱，部署结果以目标回执和本地审计为准。
 
 ## 下载、验证、运行
 

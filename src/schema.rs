@@ -101,10 +101,22 @@ pub struct Handoff {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub isolated_development: Option<bool>,
     pub requires_local_approval: bool,
-    #[serde(skip_serializing_if="Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_requests: Option<Vec<crate::permissions::Request>>,
 }
 impl Handoff {
+    // A newly issued handoff may reach a target whose clock is slightly
+    // behind. Wait for its actual start, without extending either boundary.
+    pub fn issuance_delay(&self, now: OffsetDateTime) -> Result<std::time::Duration> {
+        let start = OffsetDateTime::parse(&self.created_at, &Rfc3339)?;
+        let delay = start - now;
+        ensure!(
+            delay <= time::Duration::seconds(5),
+            "handoff is in the future; synchronize the target clock and retry"
+        );
+        Ok(delay.max(time::Duration::ZERO).unsigned_abs())
+    }
+
     pub fn check(&self, now: OffsetDateTime) -> Result<()> {
         let t = &self.trace;
         ensure!(
@@ -135,9 +147,15 @@ impl Handoff {
             "invalid trace"
         );
         ensure!((1..=8).contains(&self.files.len()), "invalid file count");
-        let rows=self.permission_requests.as_deref().unwrap_or_default();
-        ensure!(rows.len()==self.files.len() && rows.iter().zip(&self.files).all(|(r,f)|r.matches(&f.name)),
-            "missing or incomplete per-module permission declarations");
+        let rows = self.permission_requests.as_deref().unwrap_or_default();
+        ensure!(
+            rows.len() == self.files.len()
+                && rows
+                    .iter()
+                    .zip(&self.files)
+                    .all(|(r, f)| r.matches(&f.name)),
+            "missing or incomplete per-module permission declarations"
+        );
         let start = OffsetDateTime::parse(&self.created_at, &Rfc3339)?;
         let end = OffsetDateTime::parse(&self.expires_at, &Rfc3339)?;
         ensure!(
@@ -244,10 +262,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_fresh_handoff_waits_for_the_real_start_without_extending_expiry() {
+        let h = sample();
+        let start = OffsetDateTime::parse(&h.created_at, &Rfc3339).unwrap();
+        let early = start - time::Duration::milliseconds(650);
+        assert!(h.check(early).is_err());
+        assert_eq!(h.issuance_delay(early).unwrap().as_millis(), 650);
+        assert!(h.issuance_delay(start - time::Duration::seconds(6)).is_err());
+        assert!(h.issuance_delay(start).unwrap().is_zero());
+        let end = OffsetDateTime::parse(&h.expires_at, &Rfc3339).unwrap();
+        assert!(h.issuance_delay(end).unwrap().is_zero());
+        assert!(h.check(end).is_err());
+    }
+
+    #[test]
     fn requires_current_handoff_and_local_approval() {
         let mut h = sample();
         let now = OffsetDateTime::parse(&h.created_at, &Rfc3339).unwrap();
         assert!(h.check(now).is_ok());
+        let rows = h.permission_requests.take();
+        assert!(h.check(now).is_err());
+        h.permission_requests = rows;
         assert!(h.check(now - time::Duration::SECOND).is_err());
         assert!(h.check(now + time::Duration::minutes(10)).is_err());
         h.requires_local_approval = false;

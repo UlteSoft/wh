@@ -82,15 +82,15 @@ impl Tool {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Supervision {
-    pub uid:u32,
-    pub gid:u32,
-    pub cgroup_parent:PathBuf,
-    pub runtime_elf_signer:Tool,
-    pub elf_verifier:Tool,
+    pub uid: u32,
+    pub gid: u32,
+    pub cgroup_parent: PathBuf,
+    pub runtime_elf_signer: Tool,
+    pub elf_verifier: Tool,
     pub allowed_wasi_operations: Vec<String>,
 }
-#[derive(Serialize,Deserialize)]
-#[serde(deny_unknown_fields,rename_all="camelCase")]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Target {
     pub version: u8,
     pub hub: String,
@@ -109,8 +109,8 @@ pub struct Target {
     pub deployer: Tool,
     pub runtime: Tool,
     pub cosign: Tool,
-    #[serde(skip_serializing_if="Option::is_none")]
-    pub supervision:Option<Supervision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supervision: Option<Supervision>,
 }
 impl Target {
     pub fn load(path: &Path) -> Result<Self> {
@@ -164,15 +164,22 @@ impl Target {
         );
         Ok(())
     }
-    pub fn supervision(&self)->Result<&Supervision> {
+    pub fn supervision(&self) -> Result<&Supervision> {
         let s=self.supervision.as_ref().context("signed deployment requires supervision, runtimeElfSigner, elfVerifier and cgroupParent")?;
-        ensure!(s.uid>0 && s.gid>0 && s.uid<u32::MAX && s.gid<u32::MAX &&
-            s.cgroup_parent.starts_with("/sys/fs/cgroup") && s.cgroup_parent!=Path::new("/sys/fs/cgroup")
-            && s.cgroup_parent.canonicalize()? == s.cgroup_parent, "invalid delegated cgroup or workload identity");
+        ensure!(
+            s.uid > 0
+                && s.gid > 0
+                && s.uid < u32::MAX
+                && s.gid < u32::MAX
+                && s.cgroup_parent.starts_with("/sys/fs/cgroup")
+                && s.cgroup_parent != Path::new("/sys/fs/cgroup")
+                && s.cgroup_parent.canonicalize()? == s.cgroup_parent,
+            "invalid delegated cgroup or workload identity"
+        );
         Ok(s)
     }
     pub fn check(&self) -> Result<()> {
-        let s=self.supervision()?;
+        let s = self.supervision()?;
         s.runtime_elf_signer.check()?;
         s.elf_verifier.check()?;
         for tool in [&self.deployer, &self.runtime, &self.cosign] {

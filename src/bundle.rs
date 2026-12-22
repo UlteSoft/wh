@@ -113,15 +113,24 @@ impl Bundle {
     pub fn plan(&self) -> Result<String> {
         self.xml(None)
     }
-    pub fn xml(&self,identity:Option<(u32,u32)>) -> Result<String> {
+    pub fn xml(&self, identity: Option<(u32, u32)>) -> Result<String> {
         self.xml_with_quota(identity, None)
     }
     pub fn xml_with_quota(&self, identity: Option<(u32, u32)>, quota: Option<u64>) -> Result<String> {
         let quota = quota.map(|value| format!(r#"cpu-micros="{value}" "#)).unwrap_or_default();
         let files = &self.manifest.files;
-        ensure!(files.iter().all(|m|!crate::permissions::host(&m.name)), "reserved host namespace");
-        let mut signed=BTreeSet::new();
-        ensure!(files.iter().all(|f|f.signed_module_id.as_ref().is_some_and(|id|signed.insert(id))), "unique signed module IDs required");
+        ensure!(
+            files.iter().all(|m| !crate::permissions::host(&m.name)),
+            "reserved host namespace"
+        );
+        let mut signed = BTreeSet::new();
+        ensure!(
+            files.iter().all(|f| f
+                .signed_module_id
+                .as_ref()
+                .is_some_and(|id| signed.insert(id))),
+            "unique signed module IDs required"
+        );
         let mut visited = BTreeSet::new();
         let mut stack = vec![0];
         while let Some(index) = stack.pop() {
@@ -130,8 +139,8 @@ impl Bundle {
             }
             for name in &self.imports[index] {
                 if crate::permissions::host(name) {
-                    ensure!(index==0,"preload cannot use main VM authority");
-                    continue
+                    ensure!(index == 0, "preload cannot use main VM authority");
+                    continue;
                 }
                 let idx = files
                     .iter()
@@ -159,7 +168,11 @@ impl Bundle {
                 m.sha256
             );
             if i == 0 {
-                let supervision=identity.map(|(uid,gid)|format!(r#"uid="{uid}" gid="{gid}" recommendations="rights.xml" "#)).unwrap_or_default();
+                let supervision = identity
+                    .map(|(uid, gid)| {
+                        format!(r#"uid="{uid}" gid="{gid}" recommendations="rights.xml" "#)
+                    })
+                    .unwrap_or_default();
                 xml += &format!(
                     r#"<vm {attr} id="guest" {supervision}{quota}memory-bytes="536870912" pids="16" start-on-boot="false" restart-on-crash="false">"#
                 );
@@ -167,7 +180,9 @@ impl Bundle {
                 xml += &format!(r#"<library {attr} namespace="{}">"#, m.name);
             }
             for dep in &self.imports[i] {
-                if crate::permissions::host(dep) { continue }
+                if crate::permissions::host(dep) {
+                    continue;
+                }
                 xml += &format!(r#"<requires module="{dep}"/>"#);
             }
             if i > 0 {
@@ -182,9 +197,14 @@ impl Bundle {
     // generation from an untrusted Hub version, timestamp or probe result.
     #[cfg(test)]
     pub fn locked(&self, xml: &str, rights: &str) -> (String, String) {
-        self.locked_with_driver(xml,rights,None)
+        self.locked_with_driver(xml, rights, None)
     }
-    pub fn locked_with_driver(&self, xml:&str, rights:&str, provider:Option<(&[u8], &[u8])>) -> (String,String) {
+    pub fn locked_with_driver(
+        &self,
+        xml: &str,
+        rights: &str,
+        provider: Option<(&[u8], &[u8])>,
+    ) -> (String, String) {
         let mut lock = String::from(r#"<lock version="1">"#);
         let mut add = |name: &str, bytes: &[u8]| {
             lock += &format!(
@@ -196,7 +216,10 @@ impl Bundle {
             add(&format!("{i}.wasm"), bytes);
         }
         add("rights.xml", rights.as_bytes());
-        if let Some((bytes,contract))=provider { add("provider",bytes); add("contract.json",contract); }
+        if let Some((bytes, contract)) = provider {
+            add("provider", bytes);
+            add("contract.json", contract);
+        }
         lock += "</lock>";
         let binding = format!(
             r#"><lockfile file="deployment.lock" size="{}" sha256="{}" security-generation="1"/>"#,
@@ -214,34 +237,38 @@ impl Bundle {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn declared_chain() -> (Bundle, Handoff) {
-        let mut b=chain();
-        b.images=vec![b"\0asm\x01\0\0\0".to_vec();3];
+    pub(crate) fn declared_chain() -> (Bundle, Handoff) {
+        let mut b = chain();
+        b.images = vec![b"\0asm\x01\0\0\0".to_vec(); 3];
         b.images[0].extend_from_slice(b"\x01\x05\x01\x60\x00\x01\x7f\x02\x26\x01\x16wasi_snapshot_preview1\x0bsched_yield\x00\x00");
         b.imports[0].insert(crate::permissions::WASI.to_owned());
-        let mut h=crate::schema::tests::sample();
+        let mut h = crate::schema::tests::sample();
         h.permission_requests=Some(serde_json::from_value(serde_json::json!([
            {"schema":"wros.module-permissions.v1","module":"main","interfaces":[{"interface":"wasi","availability":"callable","operations":[{"operation":"sched_yield","resources":[]}]}]},
            {"schema":"wros.module-permissions.v1","module":"leaf","interfaces":[]},
            {"schema":"wros.module-permissions.v1","module":"calc","interfaces":[]}
         ])).unwrap());
-        (b,h)
+        (b, h)
     }
 
     #[test]
     fn wasm_and_target_both_constrain_grants() {
         use crate::permissions::Decisions;
-        let (b,h)=declared_chain();
-        let deny=Decisions::review(&b,&h,&[]).unwrap();
-        assert_eq!(deny.effective(),serde_json::json!([]));
-        assert_eq!(deny.proposed().as_array().unwrap().len(),2);
+        let (b, h) = declared_chain();
+        let deny = Decisions::review(&b, &h, &[]).unwrap();
+        assert_eq!(deny.effective(), serde_json::json!([]));
+        assert_eq!(deny.proposed().as_array().unwrap().len(), 2);
         assert!(!deny.xml().contains("allow"));
-        let allow=Decisions::review(&b,&h,&["sched_yield".into(),"random_get".into()]).unwrap();
-        assert_eq!(allow.effective(),serde_json::json!(["wasip1.grant.sched-yield","wasip1.startup.sched_yield"]));
-        let xml=b.xml(Some((24101,24101))).unwrap();
+        let allow =
+            Decisions::review(&b, &h, &["sched_yield".into(), "random_get".into()]).unwrap();
+        assert_eq!(
+            allow.effective(),
+            serde_json::json!(["wasip1.grant.sched-yield", "wasip1.startup.sched_yield"])
+        );
+        let xml = b.xml(Some((24101, 24101))).unwrap();
         assert!(xml.contains("recommendations=\"rights.xml\""));
         assert!(!xml.contains("<requires module=\"wasi_snapshot_preview1\""));
     }
@@ -249,72 +276,90 @@ mod tests {
     #[test]
     fn declarations_cannot_be_omitted_reordered_or_shared() {
         use crate::permissions::Decisions;
-        let (mut b,mut h)=declared_chain();
-        let rows=h.permission_requests.as_mut().unwrap();
-        rows.swap(1,2);
-        assert!(Decisions::review(&b,&h,&[]).is_err());
+        let (mut b, mut h) = declared_chain();
+        let rows = h.permission_requests.as_mut().unwrap();
+        rows.swap(1, 2);
+        assert!(Decisions::review(&b, &h, &[]).is_err());
         h.permission_requests.as_mut().unwrap().pop();
-        assert!(Decisions::review(&b,&h,&[]).is_err());
-        h.permission_requests=None;
-        assert!(Decisions::review(&b,&h,&[]).is_err());
-        b.manifest.files[2].signed_module_id=b.manifest.files[1].signed_module_id.clone();
+        assert!(Decisions::review(&b, &h, &[]).is_err());
+        h.permission_requests = None;
+        assert!(Decisions::review(&b, &h, &[]).is_err());
+        b.manifest.files[2].signed_module_id = b.manifest.files[1].signed_module_id.clone();
         assert!(b.plan().is_err());
     }
 
     #[test]
     fn missing_import_unenforced_scope_and_preload_authority_are_rejected() {
         use crate::permissions::Decisions;
-        let (mut b,mut h)=declared_chain();
-        let mut rows=serde_json::to_value(h.permission_requests.as_ref().unwrap()).unwrap();
-        rows[0]["interfaces"][0]["operations"][0]["resources"]=serde_json::json!([{"resource":"clock","unit":"calls","limit":1}]);
-        h.permission_requests=Some(serde_json::from_value(rows.clone()).unwrap());
-        assert!(Decisions::review(&b,&h,&["sched_yield".into()]).is_err());
-        rows[0]["interfaces"][0]["operations"][0]["resources"]=serde_json::json!([]);
-        rows[1]["interfaces"]=rows[0]["interfaces"].clone();
-        h.permission_requests=Some(serde_json::from_value(rows).unwrap());
-        assert!(Decisions::review(&b,&h,&[]).is_err());
-        b.images[1]=b.images[0].clone();
-        assert!(Decisions::review(&b,&h,&[]).is_err());
+        let (mut b, mut h) = declared_chain();
+        let mut rows = serde_json::to_value(h.permission_requests.as_ref().unwrap()).unwrap();
+        rows[0]["interfaces"][0]["operations"][0]["resources"] =
+            serde_json::json!([{"resource":"clock","unit":"calls","limit":1}]);
+        h.permission_requests = Some(serde_json::from_value(rows.clone()).unwrap());
+        assert!(Decisions::review(&b, &h, &["sched_yield".into()]).is_err());
+        rows[0]["interfaces"][0]["operations"][0]["resources"] = serde_json::json!([]);
+        rows[1]["interfaces"] = rows[0]["interfaces"].clone();
+        h.permission_requests = Some(serde_json::from_value(rows).unwrap());
+        assert!(Decisions::review(&b, &h, &[]).is_err());
+        b.images[1] = b.images[0].clone();
+        assert!(Decisions::review(&b, &h, &[]).is_err());
     }
-
 
     #[test]
     fn driver_requires_exact_release_and_imports_and_locks_every_input() {
         use crate::permissions::Decisions;
         use serde_json::json;
-        let (mut b,mut h)=declared_chain();
-        let mut data=b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0".to_vec();
-        let mut calls=vec!["capability.open","driver.connect","driver.submit","driver.result","driver.disconnect"];
-        let mut section=vec![calls.len() as u8];
+        let (mut b, mut h) = declared_chain();
+        let mut data = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0".to_vec();
+        let mut calls = vec![
+            "capability.open",
+            "driver.connect",
+            "driver.submit",
+            "driver.result",
+            "driver.disconnect",
+        ];
+        let mut section = vec![calls.len() as u8];
         for op in &calls {
-            for text in ["uwvm_ros_v2",*op] {
+            for text in ["uwvm_ros_v2", *op] {
                 section.push(text.len() as u8);
                 section.extend_from_slice(text.as_bytes());
             }
-            section.extend_from_slice(&[0,0]);
+            section.extend_from_slice(&[0, 0]);
         }
-        data.extend_from_slice(&[2,section.len() as u8 | 0x80,1]);
+        data.extend_from_slice(&[2, section.len() as u8 | 0x80, 1]);
         data.extend_from_slice(&section);
-        b.images[0]=data;
+        b.images[0] = data;
         b.imports[0].remove(crate::permissions::WASI);
         b.imports[0].insert("uwvm_ros_v2".into());
         calls.push("read/tesla-optimus-site:1.0.0");
-        let ops:Vec<_>=calls.iter().map(|op|json!({"operation":op,"resources":[]})).collect();
-        h.permission_requests.as_mut().unwrap()[0]=serde_json::from_value(json!({
+        let ops: Vec<_> = calls
+            .iter()
+            .map(|op| json!({"operation":op,"resources":[]}))
+            .collect();
+        h.permission_requests.as_mut().unwrap()[0] = serde_json::from_value(json!({
             "schema":"wros.module-permissions.v1","module":"main","interfaces":[
                 {"interface":"robot_state","availability":"callable","operations":ops}
             ]
-        })).unwrap();
-        assert!(Decisions::review(&b,&h,&[]).is_err());
-        assert!(Decisions::review_native(&b,&h,&[],Some("agility-digit-site@1.0.0")).is_err());
-        let allowed=Decisions::review_native(&b,&h,&[],Some("tesla-optimus-site@1.0.0")).unwrap();
-        assert_eq!(allowed.len(),6);
-        assert!(allowed.xml().contains("tesla-optimus-site@1.0.0:read:/state"));
-        let xml=b.plan().unwrap();
+        }))
+        .unwrap();
+        assert!(Decisions::review(&b, &h, &[]).is_err());
+        assert!(Decisions::review_native(&b, &h, &[], Some("agility-digit-site@1.0.0")).is_err());
+        let allowed =
+            Decisions::review_native(&b, &h, &[], Some("tesla-optimus-site@1.0.0")).unwrap();
+        assert_eq!(allowed.len(), 6);
+        assert!(
+            allowed
+                .xml()
+                .contains("tesla-optimus-site@1.0.0:read:/state")
+        );
+        let xml = b.plan().unwrap();
         assert!(!xml.contains("uwvm_ros_v2"));
-        let lock=|provider:&[u8],contract:&[u8]|b.locked_with_driver(&xml,&allowed.xml(),Some((provider,contract))).0;
-        assert_ne!(lock(b"a",b"b"),lock(b"a",b"c"));
-        assert_ne!(lock(b"a",b"b"),lock(b"d",b"b"));
+        let lock = |provider: &[u8], contract: &[u8]| {
+            b.locked_with_driver(&xml, &allowed.xml(), Some((provider, contract)))
+                .0
+        };
+        assert_ne!(lock(b"a", b"b"), lock(b"a", b"c"));
+        assert_ne!(lock(b"a", b"b"), lock(b"d", b"b"));
     }
 
     #[test]

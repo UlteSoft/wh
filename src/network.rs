@@ -316,6 +316,11 @@ impl<'a> Hub<'a> {
             ensure!(res.status() == 200, "unexpected handoff response");
             serde_json::from_slice(&res.body_mut().with_config().limit(262144).read_to_vec()?)?
         };
+        let delay = h.issuance_delay(time::OffsetDateTime::now_utc())?;
+        if !delay.is_zero() {
+            eprintln!("Waiting {} ms for the handoff to become valid", delay.as_millis());
+            std::thread::sleep(delay);
+        }
         h.check(time::OffsetDateTime::now_utc())?;
         self.target.bind(&h)?;
         b.manifest.bind(&h)?;
