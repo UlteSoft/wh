@@ -7,3 +7,5 @@
 target.json
 handoff*.json
 .env
+/node_modules/
+/releases/
